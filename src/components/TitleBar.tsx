@@ -18,6 +18,7 @@ import {
   GlassButtonGroupSeparator,
 } from '@/components/liquid-glass/glass-button-group';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
+import appIconUrl from '../../src-tauri/icons/128x128.png';
 
 export type MainTab = 'workspace' | 'canonical';
 
@@ -94,28 +95,13 @@ export function TitleBar({
     <header className="sticky top-0 z-30 shrink-0 border-b border-black/[0.07] bg-[#EEF2F7]/80 backdrop-blur-xl dark:border-white/[0.08] dark:bg-[#0B0E14]/82">
       <div className="flex h-[52px] w-full items-center px-3.5 select-none">
         {/* Left: Brand (drag region) */}
-        <div data-tauri-drag-region className="flex shrink-0 items-center gap-2.5">
-          <div
-            data-tauri-drag-region
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] shadow-xs"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="pointer-events-none h-4 w-4 text-white"
-              fill="none"
-            >
-              <circle cx="12" cy="12" r="5.2" stroke="currentColor" strokeWidth="2.1" />
-              <path
-                d="M9.7 10.7h4.6M9.7 13.3h3.2"
-                stroke="currentColor"
-                strokeWidth="1.9"
-                strokeLinecap="round"
-              />
-              <circle cx="5.2" cy="6.8" r="2.1" fill="#7BF5D4" />
-              <circle cx="19" cy="7.5" r="2.1" fill="#7BF5D4" />
-              <circle cx="17.8" cy="18.2" r="2.1" fill="#7BF5D4" />
-            </svg>
-          </div>
+        <div data-tauri-drag-region className="flex shrink-0 items-center gap-2">
+          <img
+            src={appIconUrl}
+            alt="Agent Rules"
+            draggable={false}
+            className="pointer-events-none h-8 w-8 shrink-0 object-contain select-none"
+          />
           <span
             data-tauri-drag-region
             className="text-[14px] font-semibold tracking-tight text-[#1D1D1F] dark:text-[#F3F5F9]"
