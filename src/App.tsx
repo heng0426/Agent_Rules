@@ -38,6 +38,92 @@ type RemoveConfirm =
   | { kind: 'target'; id: string; name: string; ruleName?: string }
   | { kind: 'rule'; ruleId: string; name: string };
 
+function mergeRelativeOrder(current: string[], subset: string[], ignoreCase: boolean): string[] {
+  const eq = (a: string, b: string) =>
+    ignoreCase ? a.toLowerCase() === b.toLowerCase() : a === b;
+  const deduped: string[] = [];
+  for (const item of subset) {
+    if (!deduped.some((x) => eq(x, item))) deduped.push(item);
+  }
+  const presentQueue = deduped.filter((s) => current.some((c) => eq(c, s)));
+  let qIdx = 0;
+  const merged = current.map((item) =>
+    deduped.some((s) => eq(item, s)) ? (presentQueue[qIdx++] ?? item) : item,
+  );
+  for (const item of deduped) {
+    if (!merged.some((m) => eq(m, item))) merged.push(item);
+  }
+  return merged;
+}
+
+function applyOptimisticReorder(
+  prev: DashboardSnapshot | null,
+  itemIds: string[],
+  ruleId: string | null,
+): DashboardSnapshot | null {
+  if (!prev) return prev;
+  if (ruleId) {
+    const nextRules = prev.config.directoryRules.map((r) =>
+      r.id === ruleId
+        ? { ...r, subdirOrder: mergeRelativeOrder(r.subdirOrder, itemIds, true) }
+        : r,
+    );
+    const ruleTargets = prev.targets.filter(
+      (t) => t.sourceKind.kind === 'directory_rule' && t.sourceKind.ruleId === ruleId,
+    );
+    const bySubdir = new Map(
+      ruleTargets.map((t) => [
+        t.sourceKind.kind === 'directory_rule' ? t.sourceKind.subdirName.toLowerCase() : '',
+        t,
+      ]),
+    );
+    const reorderedGroup: ResolvedTarget[] = [];
+    for (const sub of itemIds) {
+      const hit = bySubdir.get(sub.toLowerCase());
+      if (hit) {
+        reorderedGroup.push(hit);
+        bySubdir.delete(sub.toLowerCase());
+      }
+    }
+    for (const rest of ruleTargets) {
+      if (!reorderedGroup.includes(rest)) reorderedGroup.push(rest);
+    }
+    let idx = 0;
+    const nextTargets = prev.targets.map((t) =>
+      t.sourceKind.kind === 'directory_rule' && t.sourceKind.ruleId === ruleId
+        ? (reorderedGroup[idx++] ?? t)
+        : t,
+    );
+    return {
+      ...prev,
+      config: { ...prev.config, directoryRules: nextRules },
+      targets: nextTargets,
+    };
+  }
+
+  const currentTop: string[] = [];
+  for (const id of prev.config.sidebarOrder) {
+    if (
+      !currentTop.includes(id) &&
+      (prev.config.targets.some((t) => t.id === id) ||
+        prev.config.directoryRules.some((r) => r.id === id))
+    ) {
+      currentTop.push(id);
+    }
+  }
+  for (const t of prev.config.targets) {
+    if (!currentTop.includes(t.id)) currentTop.push(t.id);
+  }
+  for (const r of prev.config.directoryRules) {
+    if (!currentTop.includes(r.id)) currentTop.push(r.id);
+  }
+  const nextSidebarOrder = mergeRelativeOrder(currentTop, itemIds, false);
+  return {
+    ...prev,
+    config: { ...prev.config, sidebarOrder: nextSidebarOrder },
+  };
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<MainTab>('workspace');
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
@@ -374,11 +460,13 @@ export default function App() {
   };
 
   const handleReorderSidebar = async (itemIds: string[], ruleId: string | null) => {
+    setSnapshot((prev) => applyOptimisticReorder(prev, itemIds, ruleId));
     try {
       const next = await api.reorderSidebarItems(itemIds, ruleId);
       applySnapshot(next);
     } catch (err) {
       toast.error(String(err));
+      void refreshAll(true);
     }
   };
 

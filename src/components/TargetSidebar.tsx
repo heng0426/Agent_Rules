@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronDown,
@@ -8,7 +8,6 @@ import {
   EyeOff,
   FolderOpen,
   FolderTree,
-  GripVertical,
   History,
   MoreHorizontal,
   Plus,
@@ -30,20 +29,33 @@ type TopLevelEntry =
   | { kind: 'single'; id: string; target: ResolvedTarget }
   | { kind: 'rule'; id: string; rule: DirectoryGlobRule; items: ResolvedTarget[] };
 
+interface MeasuredSlot {
+  id: string;
+  top: number;
+  height: number;
+  bottom: number;
+}
+
 interface DragState {
+  phase: 'pending' | 'dragging' | 'settling';
   scope: string; // 'top' or ruleId
   dragId: string;
-  label: string;
-  startX: number;
-  startY: number;
-  clientX: number;
-  clientY: number;
-  active: boolean;
-  overId: string | null;
-  position: 'before' | 'after';
+  fromIndex: number;
+  targetIndex: number;
+  startClientX: number;
+  startClientY: number;
+  lastClientY: number;
+  startScrollTop: number;
+  deltaY: number;
+  slots: MeasuredSlot[];
+  gap: number;
 }
 
 const DRAG_THRESHOLD_PX = 5;
+const SETTLE_DURATION_MS = 200;
+const SLIDE_TRANSITION = 'transform 240ms cubic-bezier(0.2, 0.9, 0.25, 1)';
+const SETTLE_TRANSITION =
+  'transform 200ms cubic-bezier(0.2, 0.9, 0.25, 1), box-shadow 200ms ease, background-color 200ms ease';
 
 interface TargetSidebarProps {
   targets: ResolvedTarget[];
@@ -75,25 +87,64 @@ function formatSubdirLabel(subdir: string): string {
   return subdir;
 }
 
-function reorderIds(
-  ids: string[],
-  dragId: string,
-  overId: string,
-  position: 'before' | 'after',
-): string[] | null {
-  if (dragId === overId) return null;
-  const fromIdx = ids.indexOf(dragId);
-  const targetIdx = ids.indexOf(overId);
-  if (fromIdx === -1 || targetIdx === -1) return null;
+function computeTargetIndex(slots: MeasuredSlot[], fromIndex: number, deltaY: number): number {
+  const dragged = slots[fromIndex];
+  if (!dragged) return fromIndex;
 
-  const rest = ids.filter((id) => id !== dragId);
-  const insertBase = rest.indexOf(overId);
-  if (insertBase === -1) return null;
-  const insertAt = position === 'before' ? insertBase : insertBase + 1;
-  rest.splice(insertAt, 0, dragId);
+  if (deltaY < 0) {
+    const dragTop = dragged.top + deltaY;
+    let target = fromIndex;
+    for (let i = fromIndex - 1; i >= 0; i--) {
+      const mid = slots[i].top + slots[i].height / 2;
+      if (dragTop < mid) {
+        target = i;
+      } else {
+        break;
+      }
+    }
+    return target;
+  }
 
-  if (rest.every((id, i) => id === ids[i])) return null;
-  return rest;
+  if (deltaY > 0) {
+    const dragBottom = dragged.bottom + deltaY;
+    let target = fromIndex;
+    for (let i = fromIndex + 1; i < slots.length; i++) {
+      const mid = slots[i].top + slots[i].height / 2;
+      if (dragBottom > mid) {
+        target = i;
+      } else {
+        break;
+      }
+    }
+    return target;
+  }
+
+  return fromIndex;
+}
+
+function computeSettleDeltaY(
+  slots: MeasuredSlot[],
+  fromIndex: number,
+  targetIndex: number,
+): number {
+  if (targetIndex === fromIndex) return 0;
+  const from = slots[fromIndex];
+  const target = slots[targetIndex];
+  if (!from || !target) return 0;
+
+  if (targetIndex < fromIndex) {
+    return target.top - from.top;
+  }
+  return target.bottom - from.height - from.top;
+}
+
+function buildReorderedIds(slots: MeasuredSlot[], fromIndex: number, targetIndex: number): string[] {
+  const ids = slots.map((s) => s.id);
+  const [moved] = ids.splice(fromIndex, 1);
+  if (moved !== undefined) {
+    ids.splice(targetIndex, 0, moved);
+  }
+  return ids;
 }
 
 export function TargetSidebar({
@@ -124,9 +175,18 @@ export function TargetSidebar({
 
   const dragRef = useRef<DragState | null>(null);
   dragRef.current = drag;
+  const settleTimerRef = useRef<number | null>(null);
   const justDraggedRef = useRef(false);
   const onReorderRef = useRef(onReorder);
   onReorderRef.current = onReorder;
+
+  useEffect(() => {
+    return () => {
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!menu) return;
@@ -232,127 +292,187 @@ export function TargetSidebar({
     return entries;
   }, [visibleTargets, directoryRules, sidebarOrder, filter]);
 
-  const topEntriesRef = useRef(topEntries);
-  topEntriesRef.current = topEntries;
+  const dragPhase = drag?.phase ?? null;
+  const listeningDrag = dragPhase === 'pending' || dragPhase === 'dragging';
 
-  // Pointer-event drag lifecycle (immune to Tauri WebView2 HTML5 DnD interception)
-  const hasDragSession = drag !== null;
+  // Live physical card drag + sibling displacement + smooth settle (immune to WebView2 HTML5 DnD)
   useEffect(() => {
-    if (!hasDragSession) return;
+    if (!listeningDrag) return;
+
+    let rafId: number | null = null;
 
     const cleanupBody = () => {
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
     };
 
-    const hitTestScope = (scope: string, clientY: number) => {
-      const container = listRef.current;
-      if (!container) return null;
-      const nodes = Array.from(container.querySelectorAll<HTMLElement>('[data-drag-scope]')).filter(
+    const measureScope = (scope: string): { slots: MeasuredSlot[]; gap: number } => {
+      const scroller = listRef.current;
+      if (!scroller) return { slots: [], gap: scope === 'top' ? 6 : 4 };
+      const sRect = scroller.getBoundingClientRect();
+      const scrollTop = scroller.scrollTop;
+
+      const nodes = Array.from(scroller.querySelectorAll<HTMLElement>('[data-drag-scope]')).filter(
         (el) => el.dataset.dragScope === scope && el.dataset.dragId,
       );
-      if (nodes.length === 0) return null;
 
-      let chosen = nodes[0];
-      let minDist = Number.POSITIVE_INFINITY;
-      for (const node of nodes) {
-        const rect = node.getBoundingClientRect();
-        if (clientY >= rect.top && clientY <= rect.bottom) {
-          chosen = node;
-          break;
-        }
-        const dist = clientY < rect.top ? rect.top - clientY : clientY - rect.bottom;
-        if (dist < minDist) {
-          minDist = dist;
-          chosen = node;
-        }
-      }
+      const slots: MeasuredSlot[] = nodes.map((el) => {
+        const r = el.getBoundingClientRect();
+        const top = r.top - sRect.top + scrollTop;
+        return {
+          id: el.dataset.dragId!,
+          top,
+          height: r.height,
+          bottom: top + r.height,
+        };
+      });
 
-      const rect = chosen.getBoundingClientRect();
-      const position: 'before' | 'after' =
-        clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-      return { overId: chosen.dataset.dragId!, position };
+      const gap =
+        slots.length >= 2
+          ? Math.max(0, Math.round(slots[1].top - slots[0].bottom))
+          : scope === 'top'
+            ? 6
+            : 4;
+      return { slots, gap };
     };
 
-    const getScopeIds = (scope: string): string[] => {
-      if (scope === 'top') {
-        return topEntriesRef.current.map((e) => e.id);
+    const updatePosition = (clientY: number) => {
+      const cur = dragRef.current;
+      if (!cur || cur.phase === 'settling') return;
+
+      const scroller = listRef.current;
+      const scrollTop = scroller?.scrollTop ?? 0;
+
+      if (cur.phase === 'pending') {
+        if (Math.hypot(0, clientY - cur.startClientY) < DRAG_THRESHOLD_PX) {
+          return;
+        }
+        const { slots, gap } = measureScope(cur.scope);
+        const fromIndex = slots.findIndex((s) => s.id === cur.dragId);
+        if (fromIndex === -1 || slots.length < 2) {
+          setDrag(null);
+          return;
+        }
+
+        setMenu(null);
+        document.body.style.userSelect = 'none';
+        document.body.style.cursor = 'grabbing';
+
+        const rawDeltaY = clientY - cur.startClientY + (scrollTop - cur.startScrollTop);
+        const minDelta = slots[0].top - slots[fromIndex].top - 10;
+        const maxDelta =
+          slots[slots.length - 1].bottom - slots[fromIndex].bottom + 10;
+        const deltaY = Math.max(minDelta, Math.min(maxDelta, rawDeltaY));
+        const targetIndex = computeTargetIndex(slots, fromIndex, deltaY);
+
+        setDrag({
+          ...cur,
+          phase: 'dragging',
+          fromIndex,
+          targetIndex,
+          lastClientY: clientY,
+          deltaY,
+          slots,
+          gap,
+        });
+        return;
       }
-      const ruleEntry = topEntriesRef.current.find(
-        (e): e is Extract<TopLevelEntry, { kind: 'rule' }> => e.kind === 'rule' && e.id === scope,
-      );
-      if (!ruleEntry) return [];
-      return ruleEntry.items.map((item) =>
-        item.sourceKind.kind === 'directory_rule' ? item.sourceKind.subdirName : item.id,
-      );
+
+      const rawDeltaY = clientY - cur.startClientY + (scrollTop - cur.startScrollTop);
+      const minDelta = cur.slots[0].top - cur.slots[cur.fromIndex].top - 10;
+      const maxDelta =
+        cur.slots[cur.slots.length - 1].bottom - cur.slots[cur.fromIndex].bottom + 10;
+      const deltaY = Math.max(minDelta, Math.min(maxDelta, rawDeltaY));
+      const targetIndex = computeTargetIndex(cur.slots, cur.fromIndex, deltaY);
+
+      setDrag({
+        ...cur,
+        lastClientY: clientY,
+        deltaY,
+        targetIndex,
+      });
+    };
+
+    const stepAutoScroll = () => {
+      rafId = null;
+      const cur = dragRef.current;
+      const scroller = listRef.current;
+      if (!cur || cur.phase !== 'dragging' || !scroller) return;
+
+      const sRect = scroller.getBoundingClientRect();
+      const edge = 36;
+      let speed = 0;
+      if (cur.lastClientY < sRect.top + edge) {
+        speed = -Math.ceil(((sRect.top + edge - cur.lastClientY) / edge) * 9);
+      } else if (cur.lastClientY > sRect.bottom - edge) {
+        speed = Math.ceil(((cur.lastClientY - (sRect.bottom - edge)) / edge) * 9);
+      }
+
+      if (speed !== 0) {
+        const before = scroller.scrollTop;
+        scroller.scrollTop += speed;
+        if (scroller.scrollTop !== before) {
+          updatePosition(cur.lastClientY);
+        }
+        rafId = window.requestAnimationFrame(stepAutoScroll);
+      }
     };
 
     const handlePointerMove = (e: PointerEvent) => {
       const cur = dragRef.current;
       if (!cur) return;
-
-      const movedEnough =
-        cur.active ||
-        Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY) >= DRAG_THRESHOLD_PX;
-      if (!movedEnough) return;
-
-      if (!cur.active) {
-        setMenu(null);
-        document.body.style.userSelect = 'none';
-        document.body.style.cursor = 'grabbing';
+      if (
+        cur.phase === 'pending' &&
+        Math.hypot(e.clientX - cur.startClientX, e.clientY - cur.startClientY) < DRAG_THRESHOLD_PX
+      ) {
+        return;
       }
-
-      // Gentle edge auto-scroll inside sidebar list
-      const scroller = listRef.current;
-      if (scroller) {
-        const sRect = scroller.getBoundingClientRect();
-        if (e.clientY < sRect.top + 36) {
-          scroller.scrollTop -= 8;
-        } else if (e.clientY > sRect.bottom - 36) {
-          scroller.scrollTop += 8;
-        }
+      updatePosition(e.clientY);
+      if (rafId === null && dragRef.current?.phase === 'dragging') {
+        rafId = window.requestAnimationFrame(stepAutoScroll);
       }
-
-      const hit = hitTestScope(cur.scope, e.clientY);
-      let overId = hit?.overId ?? null;
-      const position = hit?.position ?? 'before';
-
-      // Suppress indicator when dropping would result in no movement
-      if (overId) {
-        const ids = getScopeIds(cur.scope);
-        if (!reorderIds(ids, cur.dragId, overId, position)) {
-          overId = null;
-        }
-      }
-
-      setDrag({
-        ...cur,
-        active: true,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        overId,
-        position,
-      });
     };
 
     const finishDrag = (commit: boolean) => {
-      const cur = dragRef.current;
-      cleanupBody();
-      if (cur?.active) {
-        justDraggedRef.current = true;
-        window.setTimeout(() => {
-          justDraggedRef.current = false;
-        }, 0);
-
-        if (commit && cur.overId) {
-          const ids = getScopeIds(cur.scope);
-          const next = reorderIds(ids, cur.dragId, cur.overId, cur.position);
-          if (next) {
-            onReorderRef.current(next, cur.scope === 'top' ? null : cur.scope);
-          }
-        }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
       }
-      setDrag(null);
+      cleanupBody();
+
+      const cur = dragRef.current;
+      if (!cur || cur.phase === 'pending') {
+        setDrag(null);
+        return;
+      }
+
+      justDraggedRef.current = true;
+      window.setTimeout(() => {
+        justDraggedRef.current = false;
+      }, 60);
+
+      const finalTargetIndex = commit ? cur.targetIndex : cur.fromIndex;
+      const settleDeltaY = computeSettleDeltaY(cur.slots, cur.fromIndex, finalTargetIndex);
+
+      // Animate the lifted card smoothly into its resting slot before committing DOM order
+      setDrag({
+        ...cur,
+        phase: 'settling',
+        targetIndex: finalTargetIndex,
+        deltaY: settleDeltaY,
+      });
+
+      if (settleTimerRef.current !== null) {
+        window.clearTimeout(settleTimerRef.current);
+      }
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null;
+        if (commit && finalTargetIndex !== cur.fromIndex) {
+          const nextIds = buildReorderedIds(cur.slots, cur.fromIndex, finalTargetIndex);
+          onReorderRef.current(nextIds, cur.scope === 'top' ? null : cur.scope);
+        }
+        setDrag(null);
+      }, SETTLE_DURATION_MS);
     };
 
     const handlePointerUp = () => finishDrag(true);
@@ -367,33 +487,33 @@ export function TargetSidebar({
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
       cleanupBody();
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerCancel);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [hasDragSession]);
+  }, [listeningDrag]);
 
-  const startDragCandidate = (
-    e: React.PointerEvent,
-    scope: string,
-    dragId: string,
-    label: string,
-  ) => {
+  const startDragCandidate = (e: React.PointerEvent, scope: string, dragId: string) => {
     if (e.button !== 0) return;
+    if (dragRef.current?.phase === 'settling') return;
     if ((e.target as HTMLElement | null)?.closest?.('[data-menu-trigger]')) return;
+
     setDrag({
+      phase: 'pending',
       scope,
       dragId,
-      label,
-      startX: e.clientX,
-      startY: e.clientY,
-      clientX: e.clientX,
-      clientY: e.clientY,
-      active: false,
-      overId: null,
-      position: 'before',
+      fromIndex: -1,
+      targetIndex: -1,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      lastClientY: e.clientY,
+      startScrollTop: listRef.current?.scrollTop ?? 0,
+      deltaY: 0,
+      slots: [],
+      gap: scope === 'top' ? 6 : 4,
     });
   };
 
@@ -407,9 +527,57 @@ export function TargetSidebar({
     onSelect(id);
   };
 
-  const getDropIndicator = (scope: string, id: string): 'before' | 'after' | null => {
-    if (!drag?.active || drag.scope !== scope || drag.overId !== id) return null;
-    return drag.position;
+  const getMotionStyle = (
+    scope: string,
+    id: string,
+  ): { style?: CSSProperties; lifted: boolean; settling: boolean } => {
+    if (!drag || drag.phase === 'pending' || drag.scope !== scope) {
+      return { lifted: false, settling: false };
+    }
+
+    if (drag.dragId === id) {
+      const settling = drag.phase === 'settling';
+      return {
+        lifted: !settling,
+        settling,
+        style: {
+          transform: `translate3d(0, ${drag.deltaY}px, 0) scale(${settling ? 1 : 1.02})`,
+          transition: settling
+            ? SETTLE_TRANSITION
+            : 'box-shadow 180ms ease, background-color 180ms ease',
+          zIndex: 30,
+          position: 'relative',
+          willChange: 'transform',
+        },
+      };
+    }
+
+    const idx = drag.slots.findIndex((s) => s.id === id);
+    if (idx === -1) return { lifted: false, settling: false };
+
+    const dragSlot = drag.slots[drag.fromIndex];
+    const unit = (dragSlot?.height ?? 0) + drag.gap;
+    let shiftY = 0;
+
+    if (drag.fromIndex < drag.targetIndex && idx > drag.fromIndex && idx <= drag.targetIndex) {
+      shiftY = -unit;
+    } else if (
+      drag.fromIndex > drag.targetIndex &&
+      idx >= drag.targetIndex &&
+      idx < drag.fromIndex
+    ) {
+      shiftY = unit;
+    }
+
+    return {
+      lifted: false,
+      settling: false,
+      style: {
+        transform: shiftY === 0 ? 'translate3d(0, 0, 0)' : `translate3d(0, ${shiftY}px, 0)`,
+        transition: SLIDE_TRANSITION,
+        willChange: 'transform',
+      },
+    };
   };
 
   return (
@@ -452,8 +620,7 @@ export function TargetSidebar({
         className="min-h-0 flex-1 space-y-1.5 overflow-x-hidden overflow-y-auto px-2.5 py-2.5 [scrollbar-gutter:stable]"
       >
         {topEntries.map((entry) => {
-          const isDragging = drag?.active && drag.scope === 'top' && drag.dragId === entry.id;
-          const dropPos = getDropIndicator('top', entry.id);
+          const motion = getMotionStyle('top', entry.id);
 
           if (entry.kind === 'single') {
             return (
@@ -461,17 +628,22 @@ export function TargetSidebar({
                 key={entry.id}
                 data-drag-scope="top"
                 data-drag-id={entry.id}
-                className={`relative ${isDragging ? 'opacity-40' : ''}`}
+                style={motion.style}
+                className={[
+                  'rounded-xl',
+                  motion.lifted
+                    ? 'bg-white/95 shadow-[0_14px_32px_rgba(15,23,42,0.16)] ring-1 ring-[#007AFF]/40 dark:bg-[#1D2432]/95 dark:shadow-[0_16px_36px_rgba(0,0,0,0.52)] dark:ring-[#0A84FF]/45'
+                    : '',
+                ].join(' ')}
               >
-                {dropPos === 'before' && <DropLine position="before" />}
                 <TargetRow
                   target={entry.target}
                   selected={entry.target.id === selectedId}
+                  lifted={motion.lifted}
                   onSelect={handleSelectRow}
-                  onPointerDown={(e) => startDragCandidate(e, 'top', entry.id, entry.target.name)}
+                  onPointerDown={(e) => startDragCandidate(e, 'top', entry.id)}
                   onContextMenu={(x, y) => setMenu({ kind: 'target', target: entry.target, x, y })}
                 />
-                {dropPos === 'after' && <DropLine position="after" />}
               </div>
             );
           }
@@ -485,18 +657,22 @@ export function TargetSidebar({
               key={rule.id}
               data-drag-scope="top"
               data-drag-id={rule.id}
-              className={`relative rounded-2xl border border-black/[0.06] bg-black/[0.02] p-1.5 dark:border-white/[0.06] dark:bg-white/[0.025] ${isDragging ? 'opacity-40' : ''}`}
+              style={motion.style}
+              className={[
+                'rounded-2xl border p-1.5',
+                motion.lifted
+                  ? 'border-[#007AFF]/40 bg-white/96 shadow-[0_18px_40px_rgba(15,23,42,0.18)] dark:border-[#0A84FF]/45 dark:bg-[#1B2230]/96 dark:shadow-[0_20px_44px_rgba(0,0,0,0.56)]'
+                  : 'border-black/[0.06] bg-black/[0.02] dark:border-white/[0.06] dark:bg-white/[0.025]',
+              ].join(' ')}
             >
-              {dropPos === 'before' && <DropLine position="before" />}
-
               <div
                 data-custom-context-menu=""
-                onPointerDown={(e) => startDragCandidate(e, 'top', rule.id, rule.name)}
+                onPointerDown={(e) => startDragCandidate(e, 'top', rule.id)}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setMenu({ kind: 'rule', rule, x: e.clientX, y: e.clientY });
                 }}
-                className="group/rule flex items-center gap-1 rounded-xl px-1.5 py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.045]"
+                className="group/rule flex items-center gap-1 rounded-xl px-1.5 py-1 transition-colors select-none hover:bg-black/[0.035] dark:hover:bg-white/[0.045]"
               >
                 <button
                   type="button"
@@ -574,40 +750,41 @@ export function TargetSidebar({
                               .replace(`${item.sourceKind.ruleName} `, '')
                               .replace(/^\(|\)$/g, '')
                           : item.name;
-                      const subDragging =
-                        drag?.active && drag.scope === rule.id && drag.dragId === subdir;
-                      const subDropPos = getDropIndicator(rule.id, subdir);
+                      const subMotion = getMotionStyle(rule.id, subdir);
 
                       return (
                         <div
                           key={item.id}
                           data-drag-scope={rule.id}
                           data-drag-id={subdir}
-                          className={`relative ${subDragging ? 'opacity-40' : ''}`}
+                          style={subMotion.style}
+                          className={[
+                            'rounded-xl',
+                            subMotion.lifted
+                              ? 'bg-white/96 shadow-[0_12px_28px_rgba(15,23,42,0.16)] ring-1 ring-[#007AFF]/40 dark:bg-[#1E2534]/96 dark:shadow-[0_14px_32px_rgba(0,0,0,0.52)] dark:ring-[#0A84FF]/45'
+                              : '',
+                          ].join(' ')}
                         >
-                          {subDropPos === 'before' && <DropLine position="before" />}
                           <TargetRow
                             target={item}
                             compactLabel={compactLabel}
                             selected={item.id === selectedId}
+                            lifted={subMotion.lifted}
                             onSelect={handleSelectRow}
                             onPointerDown={(e) => {
                               e.stopPropagation();
-                              startDragCandidate(e, rule.id, subdir, compactLabel);
+                              startDragCandidate(e, rule.id, subdir);
                             }}
                             onContextMenu={(x, y) =>
                               setMenu({ kind: 'target', target: item, x, y })
                             }
                           />
-                          {subDropPos === 'after' && <DropLine position="after" />}
                         </div>
                       );
                     })
                   )}
                 </div>
               )}
-
-              {dropPos === 'after' && <DropLine position="after" />}
             </div>
           );
         })}
@@ -631,22 +808,6 @@ export function TargetSidebar({
           添加投影目标
         </GlassButton>
       </div>
-
-      {drag?.active &&
-        createPortal(
-          <div
-            data-glass-skip=""
-            style={{
-              left: `${drag.clientX + 14}px`,
-              top: `${drag.clientY - 14}px`,
-            }}
-            className="pointer-events-none fixed z-[9999] flex max-w-[220px] items-center gap-1.5 rounded-xl border border-[#007AFF]/35 bg-white/94 px-2.5 py-1.5 text-[12px] font-medium text-[#1D1D1F] shadow-[0_10px_28px_rgba(15,23,42,0.18)] backdrop-blur-md dark:border-[#0A84FF]/45 dark:bg-[#1B2230]/95 dark:text-[#F3F5F9] dark:shadow-[0_12px_32px_rgba(0,0,0,0.52)]"
-          >
-            <GripVertical className="h-3.5 w-3.5 shrink-0 text-[#007AFF] dark:text-[#0A84FF]" />
-            <span className="truncate">{drag.label}</span>
-          </div>,
-          document.body,
-        )}
 
       {menu &&
         createPortal(
@@ -778,21 +939,6 @@ export function TargetSidebar({
   );
 }
 
-function DropLine({ position }: { position: 'before' | 'after' }) {
-  return (
-    <div
-      aria-hidden="true"
-      className={[
-        'pointer-events-none absolute right-1.5 left-1.5 z-20 flex items-center',
-        position === 'before' ? '-top-[4px]' : '-bottom-[4px]',
-      ].join(' ')}
-    >
-      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#007AFF] dark:bg-[#0A84FF]" />
-      <span className="h-[2px] flex-1 rounded-full bg-[#007AFF] dark:bg-[#0A84FF]" />
-    </div>
-  );
-}
-
 function SidebarMenuItem({
   icon,
   label,
@@ -829,6 +975,7 @@ interface TargetRowProps {
   target: ResolvedTarget;
   compactLabel?: string;
   selected: boolean;
+  lifted?: boolean;
   onSelect: (id: string) => void;
   onPointerDown: (e: React.PointerEvent) => void;
   onContextMenu: (x: number, y: number) => void;
@@ -838,6 +985,7 @@ function TargetRow({
   target,
   compactLabel,
   selected,
+  lifted = false,
   onSelect,
   onPointerDown,
   onContextMenu,
@@ -856,11 +1004,13 @@ function TargetRow({
         onContextMenu(e.clientX, e.clientY);
       }}
       className={[
-        'group flex w-full flex-col gap-1 rounded-xl px-2.5 py-2 text-left transition-all select-none',
-        selected
-          ? 'bg-[#007AFF]/12 ring-1 ring-[#007AFF]/35 dark:bg-[#0A84FF]/18 dark:ring-[#0A84FF]/40'
-          : 'hover:bg-black/[0.045] dark:hover:bg-white/[0.055]',
-        target.ignored ? 'opacity-55' : '',
+        'group flex w-full flex-col gap-1 rounded-xl px-2.5 py-2 text-left transition-colors select-none',
+        lifted
+          ? 'cursor-grabbing'
+          : selected
+            ? 'bg-[#007AFF]/12 ring-1 ring-[#007AFF]/35 dark:bg-[#0A84FF]/18 dark:ring-[#0A84FF]/40'
+            : 'hover:bg-black/[0.045] dark:hover:bg-white/[0.055]',
+        target.ignored && !lifted ? 'opacity-55' : '',
       ].join(' ')}
     >
       <div className="flex items-center gap-2">
