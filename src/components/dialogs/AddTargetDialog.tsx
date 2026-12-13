@@ -15,6 +15,9 @@ import type { PresetProbe, SyncMode } from '@/types/rules';
 
 type AddModeTab = 'presets' | 'custom_file' | 'directory_rule';
 
+const DIALOG_NEUTRAL_BTN =
+  'border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]';
+
 interface AddTargetDialogProps {
   open: boolean;
   presets: PresetProbe[];
@@ -276,9 +279,11 @@ export function AddTargetDialog({
                     />
                     <GlassButton
                       size="sm"
+                      material="tinted"
                       onClick={pickFile}
                       icon={<FolderOpen />}
                       iconPosition="start"
+                      className={DIALOG_NEUTRAL_BTN}
                     >
                       选择文件
                     </GlassButton>
@@ -350,9 +355,11 @@ export function AddTargetDialog({
                     />
                     <GlassButton
                       size="sm"
+                      material="tinted"
                       onClick={pickFolder}
                       icon={<FolderOpen />}
                       iconPosition="start"
+                      className={DIALOG_NEUTRAL_BTN}
                     >
                       选择目录
                     </GlassButton>
@@ -401,7 +408,12 @@ export function AddTargetDialog({
           </div>
 
           <GlassDialogFooter>
-            <GlassButton size="lg" material="clear" onClick={() => onOpenChange(false)}>
+            <GlassButton
+              size="lg"
+              material="tinted"
+              onClick={() => onOpenChange(false)}
+              className={DIALOG_NEUTRAL_BTN}
+            >
               取消
             </GlassButton>
             <GlassButton

@@ -46,7 +46,6 @@ export function CanonicalEditorView({
   onOpenBackups,
 }: CanonicalEditorViewProps) {
   const [showPreview, setShowPreview] = useState(false);
-  const gutterRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const lineCount = useMemo(() => Math.max(1, draft.split('\n').length), [draft]);
@@ -63,12 +62,6 @@ export function CanonicalEditorView({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [dirty, saving, onSave]);
-
-  const handleScroll = () => {
-    if (gutterRef.current && textareaRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
-    }
-  };
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4">
@@ -93,9 +86,7 @@ export function CanonicalEditorView({
             )}
           </div>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 font-mono-code text-[11.5px] text-[#1D1D1F]/55 dark:text-[#F3F5F9]/55">
-            <span className="truncate" title={info.path}>
-              {info.path}
-            </span>
+            <span className="truncate">{info.path}</span>
             <span className="tabular-nums">{lineCount} 行</span>
             {info.size != null && (
               <span className="tabular-nums">{formatBytes(info.size)}</span>
@@ -113,7 +104,7 @@ export function CanonicalEditorView({
           <GlassButtonGroup size="sm" material="clear" aria-label="权威文本快捷工具">
             <GlassButtonGroupItem
               onClick={() => setShowPreview((v) => !v)}
-              title="切换分屏预览"
+              data-tooltip="切换分屏预览"
               aria-label="切换分屏预览"
               className={showPreview ? 'px-2! text-[#007AFF] dark:text-[#0A84FF]' : 'px-2!'}
             >
@@ -122,7 +113,7 @@ export function CanonicalEditorView({
             <GlassButtonGroupItem
               onClick={() => onOpenEditor(info.path)}
               disabled={!info.exists}
-              title="用外部编辑器打开"
+              data-tooltip="用外部编辑器打开"
               aria-label="用外部编辑器打开"
               className="px-2!"
             >
@@ -130,7 +121,7 @@ export function CanonicalEditorView({
             </GlassButtonGroupItem>
             <GlassButtonGroupItem
               onClick={() => onOpenExplorer(info.path)}
-              title="在资源管理器中定位"
+              data-tooltip="在资源管理器中定位"
               aria-label="在资源管理器中定位"
               className="px-2!"
             >
@@ -138,7 +129,7 @@ export function CanonicalEditorView({
             </GlassButtonGroupItem>
             <GlassButtonGroupItem
               onClick={() => onOpenBackups(CANONICAL_SCOPE_ID, '权威文本')}
-              title="权威文本历史快照"
+              data-tooltip="权威文本历史快照"
               aria-label="权威文本历史快照"
               className="px-2!"
             >
@@ -189,25 +180,41 @@ export function CanonicalEditorView({
 
       {/* Editor + Optional lightweight preview */}
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">
-        <div className="flex min-h-0 flex-1 overflow-hidden rounded-2xl border border-black/[0.07] bg-white/80 dark:border-white/[0.08] dark:bg-[#151A23]/86">
-          <div
-            ref={gutterRef}
-            aria-hidden="true"
-            className="w-12 shrink-0 overflow-hidden border-r border-black/[0.06] bg-black/[0.02] py-3 pr-2.5 text-right font-mono-code text-[12px] leading-[1.65] select-none tabular-nums text-[#1D1D1F]/35 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-[#F3F5F9]/35"
-          >
-            {Array.from({ length: lineCount }, (_, i) => (
-              <div key={i}>{i + 1}</div>
-            ))}
+        {/* Outer scroll container owns the vertical scrollbar so cursor stays arrow (avoids Chromium textarea I-beam scrollbar bug) */}
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              textareaRef.current?.focus();
+            }
+          }}
+          className="min-h-0 flex-1 cursor-default overflow-x-hidden overflow-y-auto overscroll-contain rounded-2xl border border-black/[0.07] bg-white/80 dark:border-white/[0.08] dark:bg-[#151A23]/86"
+        >
+          <div className="flex min-h-full items-stretch">
+            <div
+              aria-hidden="true"
+              className="w-12 shrink-0 border-r border-black/[0.06] bg-black/[0.02] py-3 pr-2.5 text-right font-mono-code text-[12.5px] leading-[1.65] select-none tabular-nums text-[#1D1D1F]/35 dark:border-white/[0.06] dark:bg-white/[0.02] dark:text-[#F3F5F9]/35"
+            >
+              {Array.from({ length: lineCount }, (_, i) => (
+                <div key={i}>{i + 1}</div>
+              ))}
+            </div>
+            <div className="grid min-w-0 flex-1 grid-cols-1">
+              <div
+                aria-hidden="true"
+                className="invisible col-start-1 row-start-1 px-4 py-3 font-mono-code text-[12.5px] leading-[1.65] break-words whitespace-pre-wrap"
+              >
+                {draft.endsWith('\n') || draft.length === 0 ? `${draft} ` : draft}
+              </div>
+              <textarea
+                ref={textareaRef}
+                value={draft}
+                onChange={(e) => onDraftChange(e.target.value)}
+                spellCheck={false}
+                placeholder="在此编写唯一的全局规则权威文本（Ctrl+S 保存）..."
+                className="col-start-1 row-start-1 w-full cursor-text resize-none overflow-hidden bg-transparent px-4 py-3 font-mono-code text-[12.5px] leading-[1.65] text-[#1D1D1F] outline-none dark:text-[#F3F5F9]"
+              />
+            </div>
           </div>
-          <textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(e) => onDraftChange(e.target.value)}
-            onScroll={handleScroll}
-            spellCheck={false}
-            placeholder="在此编写唯一的全局规则权威文本（Ctrl+S 保存）..."
-            className="min-h-0 flex-1 resize-none overflow-x-hidden overflow-y-auto bg-transparent px-4 py-3 font-mono-code text-[12.5px] leading-[1.65] text-[#1D1D1F] outline-none dark:text-[#F3F5F9]"
-          />
         </div>
 
         {showPreview && (
@@ -215,7 +222,7 @@ export function CanonicalEditorView({
             <div className="shrink-0 border-b border-black/[0.06] px-3.5 py-2 text-[11.5px] font-medium text-[#1D1D1F]/60 dark:border-white/[0.07] dark:text-[#F3F5F9]/60">
               结构预览（{diskContent === draft ? '同步中' : '草稿'}）
             </div>
-            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-4 text-[13px] leading-relaxed">
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4 text-[13px] leading-relaxed">
               <SimpleMarkdownPreview text={draft} />
             </div>
           </div>

@@ -13,8 +13,12 @@ import { GlassInput } from '@/components/liquid-glass/glass-input';
 import { GlassTabs } from '@/components/liquid-glass/glass-tabs';
 import type { AppConfig, ThemeMode } from '@/types/rules';
 
+const DIALOG_NEUTRAL_BTN =
+  'border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]';
+
 interface SettingsDialogProps {
   open: boolean;
+  appVersion: string;
   config: AppConfig;
   dataDir: string;
   busy: boolean;
@@ -29,6 +33,7 @@ interface SettingsDialogProps {
 
 export function SettingsDialog({
   open,
+  appVersion,
   config,
   dataDir,
   busy,
@@ -73,7 +78,12 @@ export function SettingsDialog({
   return (
     <GlassDialog open={open} onOpenChange={onOpenChange}>
       <GlassDialogContent className="w-[min(38rem,calc(100%-2rem))]!">
-        <GlassDialogTitle>设置</GlassDialogTitle>
+        <div className="flex items-center justify-between gap-2">
+          <GlassDialogTitle>设置</GlassDialogTitle>
+          <span className="rounded-full bg-black/[0.055] px-2.5 py-0.5 font-mono-code text-[11.5px] font-medium tabular-nums text-[#1D1D1F]/60 dark:bg-white/[0.08] dark:text-[#F3F5F9]/65">
+            V{appVersion}
+          </span>
+        </div>
         <GlassDialogDescription>
           配置权威文本路径、外观主题与外部编辑器。
         </GlassDialogDescription>
@@ -92,9 +102,11 @@ export function SettingsDialog({
                 />
                 <GlassButton
                   size="sm"
+                  material="tinted"
                   onClick={pickCanonical}
                   icon={<FolderOpen />}
                   iconPosition="start"
+                  className={DIALOG_NEUTRAL_BTN}
                 >
                   浏览
                 </GlassButton>
@@ -151,9 +163,11 @@ export function SettingsDialog({
               </div>
               <GlassButton
                 size="sm"
+                material="tinted"
                 onClick={() => onOpenFolder(dataDir)}
                 icon={<FolderOpen />}
                 iconPosition="start"
+                className={DIALOG_NEUTRAL_BTN}
               >
                 打开目录
               </GlassButton>
@@ -161,7 +175,12 @@ export function SettingsDialog({
           </div>
 
           <GlassDialogFooter>
-            <GlassButton size="lg" material="clear" onClick={() => onOpenChange(false)}>
+            <GlassButton
+              size="lg"
+              material="tinted"
+              onClick={() => onOpenChange(false)}
+              className={DIALOG_NEUTRAL_BTN}
+            >
               取消
             </GlassButton>
             <GlassButton

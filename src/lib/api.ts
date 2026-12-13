@@ -53,6 +53,16 @@ export const api = {
       targetId,
       removeRuleId: removeRuleId ?? null,
     }),
+  restoreRuleSubdirs: (ruleId: string, subdir: string | null) =>
+    invoke<DashboardSnapshot>('restore_rule_subdirs', {
+      ruleId,
+      subdir,
+    }),
+  reorderSidebarItems: (itemIds: string[], ruleId?: string | null) =>
+    invoke<DashboardSnapshot>('reorder_sidebar_items', {
+      itemIds,
+      ruleId: ruleId ?? null,
+    }),
   getTargetDiff: (targetId: string) =>
     invoke<TargetDiffResult>('get_target_diff', { targetId }),
   pushTarget: (targetId: string, allowCreate = false) =>

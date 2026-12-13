@@ -1,6 +1,6 @@
 [package]
 name = "agent-rules"
-version = "0.1.0"
+version = "1.0.0"
 description = "Agent Rules - Local global agent rules manager with canonical projection, diff, verification and write-back"
 authors = ["Heng"]
 edition = "2021"

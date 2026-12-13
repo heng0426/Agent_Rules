@@ -148,6 +148,8 @@ pub fn run() {
             commands::add_directory_rule,
             commands::update_target_options,
             commands::remove_target,
+            commands::restore_rule_subdirs,
+            commands::reorder_sidebar_items,
             commands::get_target_diff,
             commands::push_target,
             commands::push_all_safe,

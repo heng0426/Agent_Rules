@@ -119,6 +119,10 @@ pub struct DirectoryGlobRule {
     #[serde(default)]
     pub ignored_subdirs: Vec<String>,
     #[serde(default)]
+    pub excluded_subdirs: Vec<String>,
+    #[serde(default)]
+    pub subdir_order: Vec<String>,
+    #[serde(default)]
     pub mode_overrides: BTreeMap<String, SyncMode>,
 }
 
@@ -138,6 +142,8 @@ pub struct AppConfig {
     pub targets: Vec<SingleFileTarget>,
     #[serde(default)]
     pub directory_rules: Vec<DirectoryGlobRule>,
+    #[serde(default)]
+    pub sidebar_order: Vec<String>,
 }
 
 impl AppConfig {
@@ -148,6 +154,7 @@ impl AppConfig {
             external_editor: String::new(),
             targets: Vec::new(),
             directory_rules: Vec::new(),
+            sidebar_order: Vec::new(),
         }
     }
 }
@@ -238,6 +245,7 @@ pub struct CanonicalInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSnapshot {
+    pub app_version: String,
     pub data_dir: String,
     pub config: AppConfig,
     pub canonical: CanonicalInfo,

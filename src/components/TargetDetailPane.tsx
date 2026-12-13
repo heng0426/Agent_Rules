@@ -107,9 +107,7 @@ export function TargetDetailPane({
             </div>
 
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono-code text-[11.5px] text-[#1D1D1F]/55 dark:text-[#F3F5F9]/55">
-              <span className="truncate" title={target.resolvedPath}>
-                {target.resolvedPath}
-              </span>
+              <span className="truncate">{target.resolvedPath}</span>
               {target.fileSize != null && (
                 <span className="tabular-nums">{formatBytes(target.fileSize)}</span>
               )}
@@ -141,15 +139,15 @@ export function TargetDetailPane({
               <GlassButtonGroupItem
                 onClick={() => onOpenEditor(target.resolvedPath)}
                 disabled={target.status === 'missing'}
-                title="外部编辑器打开"
-                aria-label="外部编辑器打开"
+                data-tooltip="用外部编辑器打开"
+                aria-label="用外部编辑器打开"
                 className="px-2!"
               >
                 <ExternalLink />
               </GlassButtonGroupItem>
               <GlassButtonGroupItem
                 onClick={() => onOpenExplorer(target.resolvedPath)}
-                title="在资源管理器中定位"
+                data-tooltip="在资源管理器中定位"
                 aria-label="在资源管理器中定位"
                 className="px-2!"
               >
@@ -157,34 +155,31 @@ export function TargetDetailPane({
               </GlassButtonGroupItem>
               <GlassButtonGroupItem
                 onClick={() => onOpenBackups(target.id, target.name)}
-                title="快照历史与回滚"
+                data-tooltip="快照历史与回滚"
                 aria-label="快照历史与回滚"
                 className="px-2!"
               >
                 <History />
               </GlassButtonGroupItem>
-              {isRuleItem ? (
+              {isRuleItem && (
                 <GlassButtonGroupItem
                   onClick={() => onToggleIgnored(target.id, !target.ignored)}
-                  title={target.ignored ? '恢复纳管此用户' : '暂时忽略此用户'}
+                  data-tooltip={target.ignored ? '恢复纳管此用户' : '暂时忽略此用户'}
                   aria-label={target.ignored ? '恢复纳管' : '忽略'}
                   className="px-2!"
                 >
                   {target.ignored ? <Eye /> : <EyeOff />}
                 </GlassButtonGroupItem>
-              ) : (
-                <>
-                  <GlassButtonGroupSeparator />
-                  <GlassButtonGroupItem
-                    onClick={() => onRemoveTarget(target)}
-                    title="移出管理（不删磁盘文件）"
-                    aria-label="移出管理"
-                    className="px-2! text-rose-600/85 hover:text-rose-600 dark:text-rose-400/85 dark:hover:text-rose-300"
-                  >
-                    <Trash2 />
-                  </GlassButtonGroupItem>
-                </>
               )}
+              <GlassButtonGroupSeparator />
+              <GlassButtonGroupItem
+                onClick={() => onRemoveTarget(target)}
+                data-tooltip="移出管理（不删磁盘文件）"
+                aria-label="移出管理"
+                className="px-2! text-rose-600/85 hover:text-rose-600 dark:text-rose-400/85 dark:hover:text-rose-300"
+              >
+                <Trash2 />
+              </GlassButtonGroupItem>
             </GlassButtonGroup>
           </div>
         </div>
@@ -418,7 +413,7 @@ export function TargetDetailPane({
             {target.statusDetail ?? '无法读取目标文件'}
           </div>
         </div>
-      ) : loadingDiff || !diff ? (
+      ) : !diff || (loadingDiff && diff.target.id !== target.id) ? (
         <div className="flex flex-1 items-center justify-center rounded-2xl border border-black/[0.07] bg-white/70 text-[12.5px] text-[#1D1D1F]/50 dark:border-white/[0.08] dark:bg-[#151A23]/75 dark:text-[#F3F5F9]/50">
           正在计算 Diff...
         </div>

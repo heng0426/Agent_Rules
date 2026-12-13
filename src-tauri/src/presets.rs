@@ -149,6 +149,8 @@ pub fn build_rule_from_preset(preset: &BuiltinPreset) -> Option<DirectoryGlobRul
             enabled: true,
             preset_id: Some(preset.id.to_string()),
             ignored_subdirs: Vec::new(),
+            excluded_subdirs: Vec::new(),
+            subdir_order: Vec::new(),
             mode_overrides: Default::default(),
         }),
         PresetKind::SingleFile { .. } => None,

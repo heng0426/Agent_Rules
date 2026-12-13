@@ -14,9 +14,14 @@
     background-color: #0b0e14;
   }
 
-  body {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
     margin: 0;
-    overflow: hidden;
+    overflow: clip;
+    overscroll-behavior: none;
   }
 
   .tabular-nums {
@@ -49,15 +54,18 @@
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
+  cursor: default;
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
+  cursor: default;
 }
 
 ::-webkit-scrollbar-thumb {
   background: rgba(142, 142, 147, 0.32);
   border-radius: 999px;
+  cursor: default;
 }
 
 ::-webkit-scrollbar-thumb:hover {

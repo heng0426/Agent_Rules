@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Copy,
@@ -45,6 +45,29 @@ export function TitleBar({
   onOpenSettings,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
+  const [spinning, setSpinning] = useState(false);
+  const spinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current !== null) {
+        window.clearTimeout(spinTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRefreshClick = () => {
+    if (refreshing) return;
+    setSpinning(true);
+    if (spinTimerRef.current !== null) {
+      window.clearTimeout(spinTimerRef.current);
+    }
+    spinTimerRef.current = window.setTimeout(() => {
+      setSpinning(false);
+      spinTimerRef.current = null;
+    }, 480);
+    onRefresh();
+  };
 
   useEffect(() => {
     const win = getCurrentWindow();
@@ -144,8 +167,8 @@ export function TitleBar({
             iconPosition="start"
             className={
               safePushCount > 0
-                ? 'bg-[#007AFF] px-3! text-white dark:bg-[#0A84FF]'
-                : 'px-3!'
+                ? 'min-w-[92px] bg-[#007AFF] px-3! text-white dark:bg-[#0A84FF]'
+                : 'min-w-[92px] px-3!'
             }
           >
             {pushingAll
@@ -157,21 +180,19 @@ export function TitleBar({
 
           <GlassButton
             size="sm"
-            disabled={refreshing}
-            onClick={onRefresh}
-            icon={<RefreshCw className={refreshing ? 'animate-spin' : undefined} />}
+            onClick={handleRefreshClick}
+            icon={<RefreshCw className={spinning || refreshing ? 'animate-spin' : undefined} />}
             iconPosition="start"
             className="px-2.5!"
-            title="重新校验全部副本"
           >
-            {refreshing ? '校验中' : '校验'}
+            校验
           </GlassButton>
 
           <GlassButton
             size="sm"
             onClick={onOpenSettings}
             aria-label="设置"
-            title="设置"
+            data-tooltip="设置"
             className="w-8 px-0!"
           >
             <Settings />
@@ -186,7 +207,6 @@ export function TitleBar({
             <GlassButtonGroupItem
               onClick={handleMinimize}
               aria-label="最小化"
-              title="最小化"
               className="px-2.5!"
             >
               <Minus />
@@ -194,7 +214,6 @@ export function TitleBar({
             <GlassButtonGroupItem
               onClick={handleToggleMax}
               aria-label={maximized ? '还原' : '最大化'}
-              title={maximized ? '还原' : '最大化'}
               className="px-2.5!"
             >
               {maximized ? <Copy /> : <Square />}
@@ -203,7 +222,6 @@ export function TitleBar({
             <GlassButtonGroupItem
               onClick={handleClose}
               aria-label="关闭"
-              title="关闭"
               className="px-2.5! text-rose-600 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300"
             >
               <X />

@@ -77,6 +77,7 @@ impl AppState {
             && config.directory_rules.is_empty();
 
         Ok(DashboardSnapshot {
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
             data_dir: self.data_dir.to_string_lossy().to_string(),
             config,
             canonical,
@@ -121,6 +122,9 @@ fn add_presets_into_config(cfg: &mut AppConfig, preset_ids: &[String]) -> Result
                     }
             });
             if !exists {
+                if !cfg.sidebar_order.is_empty() && !cfg.sidebar_order.contains(&target.id) {
+                    cfg.sidebar_order.push(target.id.clone());
+                }
                 cfg.targets.push(target);
             }
         } else if let Some(rule) = build_rule_from_preset(preset) {
@@ -129,6 +133,9 @@ fn add_presets_into_config(cfg: &mut AppConfig, preset_ids: &[String]) -> Result
                 .iter()
                 .any(|r| r.preset_id.as_deref() == Some(pid.as_str()));
             if !exists {
+                if !cfg.sidebar_order.is_empty() && !cfg.sidebar_order.contains(&rule.id) {
+                    cfg.sidebar_order.push(rule.id.clone());
+                }
                 cfg.directory_rules.push(rule);
             }
         }
@@ -260,8 +267,12 @@ pub fn add_custom_target(
         return Err("该目标路径已存在，无需重复添加".to_string());
     }
 
+    let new_id = format!("custom:{}", &Uuid::new_v4().simple().to_string()[..10]);
+    if !cfg.sidebar_order.is_empty() {
+        cfg.sidebar_order.push(new_id.clone());
+    }
     cfg.targets.push(SingleFileTarget {
-        id: format!("custom:{}", &Uuid::new_v4().simple().to_string()[..10]),
+        id: new_id,
         name: trimmed_name.to_string(),
         path: trimmed_path.to_string(),
         mode,
@@ -296,8 +307,12 @@ pub fn add_directory_rule(
         .config
         .lock()
         .map_err(|_| "读取配置锁失败".to_string())?;
+    let new_id = format!("dir:{}", &Uuid::new_v4().simple().to_string()[..10]);
+    if !cfg.sidebar_order.is_empty() {
+        cfg.sidebar_order.push(new_id.clone());
+    }
     cfg.directory_rules.push(DirectoryGlobRule {
-        id: format!("dir:{}", &Uuid::new_v4().simple().to_string()[..10]),
+        id: new_id,
         name: name.trim().to_string(),
         root_dir: root_dir.trim().to_string(),
         dir_pattern: dir_pattern.trim().to_string(),
@@ -307,6 +322,8 @@ pub fn add_directory_rule(
         enabled: true,
         preset_id: None,
         ignored_subdirs: Vec::new(),
+        excluded_subdirs: Vec::new(),
+        subdir_order: Vec::new(),
         mode_overrides: Default::default(),
     });
     state.persist_and_rewatch(&cfg).map_err(String::from)?;
@@ -409,9 +426,164 @@ pub fn remove_target(
 
     if let Some(rule_id) = remove_rule_id {
         cfg.directory_rules.retain(|r| r.id != rule_id);
+        cfg.sidebar_order.retain(|id| id != &rule_id);
+    } else if let Some(rest) = target_id.strip_prefix("rule:") {
+        let mut matched = false;
+        for rule in &mut cfg.directory_rules {
+            let prefix = format!("{}:", rule.id);
+            if let Some(subdir) = rest.strip_prefix(&prefix) {
+                if !rule
+                    .excluded_subdirs
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(subdir))
+                {
+                    rule.excluded_subdirs.push(subdir.to_string());
+                }
+                rule.ignored_subdirs
+                    .retain(|s| !s.eq_ignore_ascii_case(subdir));
+                rule.subdir_order
+                    .retain(|s| !s.eq_ignore_ascii_case(subdir));
+                rule.mode_overrides
+                    .retain(|k, _| !k.eq_ignore_ascii_case(subdir));
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return Err(format!("未找到目录规则子项 {}", target_id));
+        }
     } else {
         cfg.targets.retain(|t| t.id != target_id);
+        cfg.sidebar_order.retain(|id| id != &target_id);
     }
+    state.persist_and_rewatch(&cfg).map_err(String::from)?;
+    drop(cfg);
+    state.build_dashboard().map_err(Into::into)
+}
+
+fn merge_relative_order(current: &[String], subset: &[String], ignore_case: bool) -> Vec<String> {
+    let matches = |a: &str, b: &str| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    };
+
+    // Deduplicate incoming subset while keeping first occurrence
+    let mut deduped: Vec<String> = Vec::new();
+    for item in subset {
+        if !deduped.iter().any(|x| matches(x, item)) {
+            deduped.push(item.clone());
+        }
+    }
+
+    // Replace positions of subset items inside current list in-place so hidden items stay anchored
+    let mut sub_iter = deduped.iter().filter(|s| current.iter().any(|c| matches(c, s)));
+    let mut merged: Vec<String> = current
+        .iter()
+        .map(|item| {
+            if deduped.iter().any(|s| matches(item, s)) {
+                sub_iter.next().cloned().unwrap_or_else(|| item.clone())
+            } else {
+                item.clone()
+            }
+        })
+        .collect();
+
+    // Append any items in subset that weren't previously tracked in current
+    for item in deduped {
+        if !merged.iter().any(|m| matches(m, &item)) {
+            merged.push(item);
+        }
+    }
+    merged
+}
+
+#[tauri::command]
+pub fn reorder_sidebar_items(
+    state: State<'_, AppState>,
+    item_ids: Vec<String>,
+    rule_id: Option<String>,
+) -> Result<DashboardSnapshot, String> {
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "读取配置锁失败".to_string())?;
+
+    if let Some(rid) = rule_id {
+        let rule = cfg
+            .directory_rules
+            .iter_mut()
+            .find(|r| r.id == rid)
+            .ok_or_else(|| format!("未找到目录规则 {}", rid))?;
+        rule.subdir_order = merge_relative_order(&rule.subdir_order, &item_ids, true);
+    } else {
+        let mut current: Vec<String> = Vec::new();
+        for id in &cfg.sidebar_order {
+            if !current.contains(id)
+                && (cfg.targets.iter().any(|t| &t.id == id)
+                    || cfg.directory_rules.iter().any(|r| &r.id == id))
+            {
+                current.push(id.clone());
+            }
+        }
+        for t in &cfg.targets {
+            if !current.contains(&t.id) {
+                current.push(t.id.clone());
+            }
+        }
+        for r in &cfg.directory_rules {
+            if !current.contains(&r.id) {
+                current.push(r.id.clone());
+            }
+        }
+
+        let valid_subset: Vec<String> = item_ids
+            .into_iter()
+            .filter(|id| current.contains(id))
+            .collect();
+        cfg.sidebar_order = merge_relative_order(&current, &valid_subset, false);
+
+        let order = cfg.sidebar_order.clone();
+        cfg.targets
+            .sort_by_key(|t| order.iter().position(|id| id == &t.id).unwrap_or(usize::MAX));
+        cfg.directory_rules
+            .sort_by_key(|r| order.iter().position(|id| id == &r.id).unwrap_or(usize::MAX));
+    }
+
+    save_config(&state.data_dir, &cfg).map_err(String::from)?;
+    drop(cfg);
+    state.build_dashboard().map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn restore_rule_subdirs(
+    state: State<'_, AppState>,
+    rule_id: String,
+    subdir: Option<String>,
+) -> Result<DashboardSnapshot, String> {
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "读取配置锁失败".to_string())?;
+
+    let rule = cfg
+        .directory_rules
+        .iter_mut()
+        .find(|r| r.id == rule_id)
+        .ok_or_else(|| format!("未找到目录规则 {}", rule_id))?;
+
+    match subdir {
+        Some(target_subdir) => {
+            rule.excluded_subdirs
+                .retain(|s| !s.eq_ignore_ascii_case(&target_subdir));
+        }
+        None => {
+            rule.excluded_subdirs.clear();
+        }
+    }
+
     state.persist_and_rewatch(&cfg).map_err(String::from)?;
     drop(cfg);
     state.build_dashboard().map_err(Into::into)

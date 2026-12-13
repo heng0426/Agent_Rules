@@ -101,14 +101,21 @@ export function WriteBackDialog({
         )}
 
         <GlassDialogFooter className="flex-wrap">
-          <GlassButton size="lg" material="clear" onClick={onClose} disabled={busy}>
+          <GlassButton
+            size="lg"
+            material="tinted"
+            onClick={onClose}
+            disabled={busy}
+            className="border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]"
+          >
             取消
           </GlassButton>
           <GlassButton
             size="lg"
-            material="clear"
+            material="tinted"
             disabled={busy || !active}
             onClick={() => active && onConfirm(active.id, false)}
+            className="border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]"
           >
             仅回写权威源
           </GlassButton>

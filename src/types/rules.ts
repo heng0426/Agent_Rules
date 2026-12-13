@@ -40,6 +40,8 @@ export interface DirectoryGlobRule {
   enabled: boolean;
   presetId?: string | null;
   ignoredSubdirs: string[];
+  excludedSubdirs: string[];
+  subdirOrder: string[];
   modeOverrides: Record<string, SyncMode>;
 }
 
@@ -49,6 +51,7 @@ export interface AppConfig {
   externalEditor: string;
   targets: SingleFileTarget[];
   directoryRules: DirectoryGlobRule[];
+  sidebarOrder: string[];
 }
 
 export type TargetSourceKind =
@@ -96,6 +99,7 @@ export interface CanonicalInfo {
 }
 
 export interface DashboardSnapshot {
+  appVersion: string;
   dataDir: string;
   config: AppConfig;
   canonical: CanonicalInfo;

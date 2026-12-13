@@ -604,6 +604,8 @@ mod tests {
             enabled: true,
             preset_id: Some("workbuddy".into()),
             ignored_subdirs: Vec::new(),
+            excluded_subdirs: Vec::new(),
+            subdir_order: Vec::new(),
             mode_overrides: Default::default(),
         });
 
@@ -671,6 +673,27 @@ mod tests {
         assert!(!fs::read_to_string(u2_dir.join("MEMORY.md"))
             .unwrap()
             .contains("Updated v2"));
+
+        // Exclude u3 (single-user removal without touching disk) and verify restore works
+        config.directory_rules[0]
+            .excluded_subdirs
+            .push("user-55667788-0000-0000-0000-000000000000-extra".into());
+        assert_eq!(expand_all_targets(&config).len(), 2);
+        assert!(u3_dir.exists(), "excluding a user must never delete disk directory");
+
+        config.directory_rules[0].excluded_subdirs.clear();
+        assert_eq!(expand_all_targets(&config).len(), 3);
+
+        // Verify custom subdir_order and top-level sidebar_order
+        config.directory_rules[0].subdir_order = vec![
+            "user-55667788-0000-0000-0000-000000000000-extra".into(),
+            "user-9911aa22-0000-0000-0000-000000000000-work".into(),
+            "user-2affba5a-1100-463f-ad68-e1a41fe7ab48-personal".into(),
+        ];
+        let ordered = expand_all_targets(&config);
+        assert!(ordered[0].id.ends_with("-extra"));
+        assert!(ordered[1].id.ends_with("-work"));
+        assert!(ordered[2].id.ends_with("-personal"));
     }
 
     #[test]

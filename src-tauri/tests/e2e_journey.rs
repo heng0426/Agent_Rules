@@ -101,6 +101,8 @@ fn full_end_to_end_multi_agent_projection_writeback_conflict_and_rollback_journe
         enabled: true,
         preset_id: Some("workbuddy".into()),
         ignored_subdirs: Vec::new(),
+        excluded_subdirs: Vec::new(),
+        subdir_order: Vec::new(),
         mode_overrides: Default::default(),
     });
 

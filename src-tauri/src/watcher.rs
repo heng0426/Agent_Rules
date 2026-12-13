@@ -1,9 +1,10 @@
 use crate::models::AppConfig;
-use crate::paths::{expand_user_path, normalize_compare_key};
+use crate::paths::{expand_user_path, normalize_compare_key, wildcard_match};
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -18,12 +19,88 @@ pub struct WatchChangePayload {
     pub changed_paths: Vec<String>,
 }
 
+#[derive(Debug, Clone)]
+struct WatchedDirRule {
+    root_key: String,
+    dir_pattern: String,
+    filename: String,
+    excluded_subdirs: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct RawWatchItem {
+    kind: EventKind,
+    path: PathBuf,
+}
+
 struct WatcherInner {
     watcher: Option<RecommendedWatcher>,
     canonical_key: String,
+    watched_file_keys: HashSet<String>,
+    watched_dir_rules: Vec<WatchedDirRule>,
     suppressed: HashMap<String, Instant>,
     on_change: Arc<dyn Fn(WatchChangePayload) + Send + Sync>,
-    tx: mpsc::Sender<Vec<PathBuf>>,
+    tx: mpsc::Sender<Vec<RawWatchItem>>,
+}
+
+impl WatcherInner {
+    fn is_relevant_event(&self, key: &str, kind: &EventKind) -> bool {
+        if !self.canonical_key.is_empty() && key == self.canonical_key {
+            return true;
+        }
+        if self.watched_file_keys.contains(key) {
+            return true;
+        }
+        for rule in &self.watched_dir_rules {
+            if matches_directory_rule(key, kind, rule) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+fn is_dir_structural_event(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_) | EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+    )
+}
+
+fn matches_directory_rule(path_key: &str, kind: &EventKind, rule: &WatchedDirRule) -> bool {
+    let Some(rest) = path_key.strip_prefix(&rule.root_key) else {
+        return false;
+    };
+    let rest = rest
+        .strip_prefix('\\')
+        .or_else(|| rest.strip_prefix('/'))
+        .unwrap_or("");
+    if rest.is_empty() {
+        return false;
+    }
+    let parts: Vec<&str> = rest.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    match parts.as_slice() {
+        // Direct child user-* directory: react ONLY to structural create/remove/rename,
+        // ignoring Windows NTFS Modify(Any/Metadata) noise when unrelated files change inside it.
+        [subdir] => {
+            !is_excluded_subdir(rule, subdir)
+                && is_dir_structural_event(kind)
+                && wildcard_match(&rule.dir_pattern, subdir)
+        }
+        // Target file inside matching user-* directory (e.g. user-*/MEMORY.md)
+        [subdir, file] => {
+            !is_excluded_subdir(rule, subdir)
+                && wildcard_match(&rule.dir_pattern, subdir)
+                && file.eq_ignore_ascii_case(&rule.filename)
+        }
+        _ => false,
+    }
+}
+
+fn is_excluded_subdir(rule: &WatchedDirRule, subdir: &str) -> bool {
+    rule.excluded_subdirs
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(subdir))
 }
 
 pub struct FileWatcherManager {
@@ -35,11 +112,13 @@ impl FileWatcherManager {
     where
         F: Fn(WatchChangePayload) + Send + Sync + 'static,
     {
-        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        let (tx, rx) = mpsc::channel::<Vec<RawWatchItem>>();
         let on_change_arc: Arc<dyn Fn(WatchChangePayload) + Send + Sync> = Arc::new(on_change);
         let inner = Arc::new(Mutex::new(WatcherInner {
             watcher: None,
             canonical_key: String::new(),
+            watched_file_keys: HashSet::new(),
+            watched_dir_rules: Vec::new(),
             suppressed: HashMap::new(),
             on_change: on_change_arc.clone(),
             tx,
@@ -47,7 +126,7 @@ impl FileWatcherManager {
 
         let worker_inner = inner.clone();
         thread::spawn(move || {
-            let mut pending: Vec<PathBuf> = Vec::new();
+            let mut pending: Vec<RawWatchItem> = Vec::new();
             loop {
                 let recv_res = if pending.is_empty() {
                     rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected)
@@ -56,8 +135,8 @@ impl FileWatcherManager {
                 };
 
                 match recv_res {
-                    Ok(mut paths) => {
-                        pending.append(&mut paths);
+                    Ok(mut items) => {
+                        pending.append(&mut items);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         if pending.is_empty() {
@@ -75,11 +154,14 @@ impl FileWatcherManager {
                             let mut seen = HashSet::new();
                             let mut canonical_changed = false;
 
-                            for p in batch {
-                                if is_temp_file(&p) {
+                            for item in batch {
+                                if is_temp_file(&item.path) {
                                     continue;
                                 }
-                                let key = normalize_compare_key(&p);
+                                let key = normalize_compare_key(&item.path);
+                                if !guard.is_relevant_event(&key, &item.kind) {
+                                    continue;
+                                }
                                 if let Some(exp) = guard.suppressed.get(&key) {
                                     if *exp > now {
                                         continue;
@@ -89,7 +171,7 @@ impl FileWatcherManager {
                                     canonical_changed = true;
                                 }
                                 if seen.insert(key) {
-                                    filtered.push(p.to_string_lossy().to_string());
+                                    filtered.push(item.path.to_string_lossy().to_string());
                                 }
                             }
 
@@ -124,10 +206,12 @@ impl FileWatcherManager {
         }
     }
 
-    /// Rebuild watched directory set from current `AppConfig`.
+    /// Rebuild watched directory set and exact file interest filter from current `AppConfig`.
     pub fn reconfigure(&self, config: &AppConfig) {
         let mut non_recursive: Vec<PathBuf> = Vec::new();
         let mut recursive: Vec<PathBuf> = Vec::new();
+        let mut watched_file_keys: HashSet<String> = HashSet::new();
+        let mut watched_dir_rules: Vec<WatchedDirRule> = Vec::new();
 
         let canonical_key = expand_user_path(&config.canonical_path)
             .map(|p| {
@@ -145,6 +229,7 @@ impl FileWatcherManager {
                 continue;
             }
             if let Ok(p) = expand_user_path(&target.path) {
+                watched_file_keys.insert(normalize_compare_key(&p));
                 if let Some(parent) = p.parent() {
                     if parent.is_dir() {
                         non_recursive.push(parent.to_path_buf());
@@ -158,6 +243,12 @@ impl FileWatcherManager {
                 continue;
             }
             if let Ok(root) = expand_user_path(&rule.root_dir) {
+                watched_dir_rules.push(WatchedDirRule {
+                    root_key: normalize_compare_key(&root),
+                    dir_pattern: rule.dir_pattern.clone(),
+                    filename: rule.filename.clone(),
+                    excluded_subdirs: rule.excluded_subdirs.clone(),
+                });
                 if root.is_dir() {
                     recursive.push(root);
                 }
@@ -168,12 +259,22 @@ impl FileWatcherManager {
             return;
         };
         guard.canonical_key = canonical_key;
+        guard.watched_file_keys = watched_file_keys;
+        guard.watched_dir_rules = watched_dir_rules;
         let tx = guard.tx.clone();
 
         let watcher_res = notify::recommended_watcher(move |res: notify::Result<Event>| {
             if let Ok(event) = res {
                 if is_relevant_kind(&event.kind) && !event.paths.is_empty() {
-                    let _ = tx.send(event.paths);
+                    let items = event
+                        .paths
+                        .into_iter()
+                        .map(|path| RawWatchItem {
+                            kind: event.kind,
+                            path,
+                        })
+                        .collect();
+                    let _ = tx.send(items);
                 }
             }
         });
@@ -208,7 +309,7 @@ fn is_relevant_kind(kind: &EventKind) -> bool {
     )
 }
 
-fn is_temp_file(path: &std::path::Path) -> bool {
+fn is_temp_file(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .map(|name| name.starts_with(".agent-rules.tmp."))
@@ -242,6 +343,8 @@ mod tests {
             enabled: true,
             preset_id: None,
             ignored_subdirs: Vec::new(),
+            excluded_subdirs: vec!["user-excluded".into()],
+            subdir_order: Vec::new(),
             mode_overrides: Default::default(),
         });
 
@@ -272,7 +375,17 @@ mod tests {
             .expect("external canonical edit should notify");
         assert!(payload.canonical_changed);
 
-        // 3. New WorkBuddy user-* folder creation MUST emit
+        // 3. Unrelated noise in watched parent & WorkBuddy dirs MUST NOT emit!
+        fs::write(tmp.path().join("state.json"), "{}").unwrap();
+        let cache_dir = wb_root.join("cache");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::write(cache_dir.join("noise.log"), "spam").unwrap();
+        assert!(
+            ev_rx.recv_timeout(Duration::from_millis(450)).is_err(),
+            "unrelated log/state files must be filtered out"
+        );
+
+        // 4. New WorkBuddy user-* folder creation & MEMORY.md MUST emit
         let new_user = wb_root.join("user-abc123-team");
         fs::create_dir_all(&new_user).unwrap();
         fs::write(new_user.join("MEMORY.md"), "# Mem\n").unwrap();
@@ -280,5 +393,21 @@ mod tests {
             .recv_timeout(Duration::from_secs(2))
             .expect("new WorkBuddy user dir should notify");
         assert!(!payload2.changed_paths.is_empty());
+
+        // 5. Unrelated file inside user-* folder MUST NOT emit
+        fs::write(new_user.join("state.sqlite-wal"), "noise").unwrap();
+        assert!(
+            ev_rx.recv_timeout(Duration::from_millis(450)).is_err(),
+            "non-MEMORY.md files inside user-* must be ignored"
+        );
+
+        // 6. Excluded user-* folder MUST NOT emit even when MEMORY.md changes
+        let excluded_user = wb_root.join("user-excluded");
+        fs::create_dir_all(&excluded_user).unwrap();
+        fs::write(excluded_user.join("MEMORY.md"), "# Ignored forever\n").unwrap();
+        assert!(
+            ev_rx.recv_timeout(Duration::from_millis(450)).is_err(),
+            "excluded user-* folders must not trigger watcher events"
+        );
     }
 }

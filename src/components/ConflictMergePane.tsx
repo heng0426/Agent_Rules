@@ -74,10 +74,7 @@ export function ConflictMergePane({
           <div className="flex items-center gap-2">
             {diff.baselineText && (
               <GlassButtonGroup size="sm" material="clear" aria-label="底稿快捷操作">
-                <GlassButtonGroupItem
-                  onClick={() => setMerged(diff.baselineText ?? '')}
-                  title="载入上次同步基线"
-                >
+                <GlassButtonGroupItem onClick={() => setMerged(diff.baselineText ?? '')}>
                   <RotateCcw />
                   <span>载入基线</span>
                 </GlassButtonGroupItem>
@@ -109,12 +106,22 @@ export function ConflictMergePane({
           </div>
         </div>
 
-        <textarea
-          value={merged}
-          onChange={(e) => setMerged(e.target.value)}
-          spellCheck={false}
-          className="min-h-0 flex-1 resize-none bg-transparent p-3.5 font-mono-code text-[12.5px] leading-[1.6] text-[#1D1D1F] outline-none dark:text-[#F3F5F9]"
-        />
+        <div className="min-h-0 flex-1 cursor-default overflow-x-hidden overflow-y-auto overscroll-contain">
+          <div className="grid min-h-full grid-cols-1">
+            <div
+              aria-hidden="true"
+              className="invisible col-start-1 row-start-1 p-3.5 font-mono-code text-[12.5px] leading-[1.6] break-words whitespace-pre-wrap"
+            >
+              {merged.endsWith('\n') || merged.length === 0 ? `${merged} ` : merged}
+            </div>
+            <textarea
+              value={merged}
+              onChange={(e) => setMerged(e.target.value)}
+              spellCheck={false}
+              className="col-start-1 row-start-1 w-full cursor-text resize-none overflow-hidden bg-transparent p-3.5 font-mono-code text-[12.5px] leading-[1.6] text-[#1D1D1F] outline-none dark:text-[#F3F5F9]"
+            />
+          </div>
+        </div>
       </div>
     </div>
   );

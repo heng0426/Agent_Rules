@@ -9,6 +9,8 @@ import {
   GlassDialogTitle,
 } from '@/components/liquid-glass/glass-dialog';
 import { GlassToaster, toast } from '@/components/liquid-glass/glass-toast';
+import { AppContextMenu } from '@/components/AppContextMenu';
+import { AppTooltipHost } from '@/components/AppTooltipHost';
 import { CanonicalEditorView } from '@/components/CanonicalEditorView';
 import { TargetDetailPane } from '@/components/TargetDetailPane';
 import { TargetSidebar } from '@/components/TargetSidebar';
@@ -18,7 +20,7 @@ import { BackupHistoryDialog } from '@/components/dialogs/BackupHistoryDialog';
 import { OnboardingDialog } from '@/components/dialogs/OnboardingDialog';
 import { SettingsDialog } from '@/components/dialogs/SettingsDialog';
 import { WriteBackDialog } from '@/components/dialogs/WriteBackDialog';
-import { EVENT_RULES_CHANGED, api } from '@/lib/api';
+import { EVENT_RULES_CHANGED, STATUS_META, api } from '@/lib/api';
 import { applyThemeDom, getCachedTheme } from '@/lib/theme';
 import type {
   BatchSyncReport,
@@ -33,7 +35,7 @@ import type {
 } from '@/types/rules';
 
 type RemoveConfirm =
-  | { kind: 'target'; id: string; name: string }
+  | { kind: 'target'; id: string; name: string; ruleName?: string }
   | { kind: 'rule'; ruleId: string; name: string };
 
 export default function App() {
@@ -82,19 +84,38 @@ export default function App() {
     return () => mq.removeEventListener('change', handler);
   }, [themeMode]);
 
-  const loadDiffFor = useCallback(async (targetId: string | null) => {
+  const loadDiffFor = useCallback(async (targetId: string | null, silent = false) => {
     if (!targetId) {
       setActiveDiff(null);
       return;
     }
-    setLoadingDiff(true);
+    if (!silent) {
+      setLoadingDiff(true);
+    }
     try {
       const diff = await api.getTargetDiff(targetId);
-      setActiveDiff(diff);
+      setActiveDiff((prev) => {
+        if (
+          prev &&
+          prev.target.id === diff.target.id &&
+          prev.target.status === diff.target.status &&
+          prev.target.mode === diff.target.mode &&
+          prev.canonicalText === diff.canonicalText &&
+          prev.targetManagedText === diff.targetManagedText &&
+          prev.targetFullText === diff.targetFullText
+        ) {
+          return prev;
+        }
+        return diff;
+      });
     } catch {
-      setActiveDiff(null);
+      if (!silent) {
+        setActiveDiff(null);
+      }
     } finally {
-      setLoadingDiff(false);
+      if (!silent) {
+        setLoadingDiff(false);
+      }
     }
   }, []);
 
@@ -128,7 +149,7 @@ export default function App() {
   );
 
   const refreshAll = useCallback(
-    async (silent = false) => {
+    async (silent = false, notifyManual = false) => {
       if (!silent) setRefreshing(true);
       try {
         const [dash, probeList] = await Promise.all([api.getDashboard(), api.getPresets()]);
@@ -139,7 +160,17 @@ export default function App() {
           selectedIdRef.current && dash.targets.some((t) => t.id === selectedIdRef.current)
             ? selectedIdRef.current
             : (dash.targets[0]?.id ?? null);
-        await loadDiffFor(targetToLoad);
+        await loadDiffFor(targetToLoad, true);
+        if (notifyManual) {
+          const pending = dash.targets.filter(
+            (t) => !t.ignored && STATUS_META[t.status].needsAttention,
+          ).length;
+          if (pending === 0) {
+            toast.success('校验完成：全部副本一致');
+          } else {
+            toast.info(`校验完成：${pending} 项待处理`);
+          }
+        }
       } catch (err) {
         toast.error(String(err));
       } finally {
@@ -156,7 +187,7 @@ export default function App() {
 
   // Reload Diff whenever selection changes
   useEffect(() => {
-    void loadDiffFor(selectedId);
+    void loadDiffFor(selectedId, false);
   }, [selectedId, loadDiffFor]);
 
   // Real-time Rust file watcher listener
@@ -172,7 +203,7 @@ export default function App() {
           }
           const curId = selectedIdRef.current;
           if (curId && dash.targets.some((t) => t.id === curId)) {
-            await loadDiffFor(curId);
+            await loadDiffFor(curId, true);
           }
         } catch {
           // ignore transient watcher reload errors
@@ -217,7 +248,7 @@ export default function App() {
       setDiskCanonical(draftCanonical);
       setExternalConflict(false);
       applySnapshot(next);
-      await loadDiffFor(selectedIdRef.current);
+      await loadDiffFor(selectedIdRef.current, true);
       toast.success('权威文本已保存');
     } catch (err) {
       toast.error(String(err));
@@ -231,7 +262,7 @@ export default function App() {
     try {
       const next = await api.pushTarget(targetId, allowCreate);
       applySnapshot(next);
-      await loadDiffFor(targetId);
+      await loadDiffFor(targetId, true);
       toast.success(allowCreate ? '已创建并同步副本' : '已推送权威文本至副本');
     } catch (err) {
       toast.error(String(err));
@@ -245,7 +276,7 @@ export default function App() {
     try {
       const res = await api.pushAllSafe();
       applySnapshot(res.snapshot);
-      await loadDiffFor(selectedIdRef.current);
+      await loadDiffFor(selectedIdRef.current, true);
       announceBatchReport('批量安全推送完成', res.report);
     } catch (err) {
       toast.error(String(err));
@@ -259,7 +290,7 @@ export default function App() {
     try {
       const next = await api.initManagedBlock(targetId, position);
       applySnapshot(next);
-      await loadDiffFor(targetId);
+      await loadDiffFor(targetId, true);
       toast.success('已安全插入受管区块并同步，原有内容已保留');
     } catch (err) {
       toast.error(String(err));
@@ -275,7 +306,7 @@ export default function App() {
       setWriteBackTarget(null);
       applySnapshot(res.snapshot);
       await syncCanonicalFromDisk(true);
-      await loadDiffFor(targetId);
+      await loadDiffFor(targetId, true);
       announceBatchReport('已回写至权威文本', res.report);
     } catch (err) {
       toast.error(String(err));
@@ -294,7 +325,7 @@ export default function App() {
       const res = await api.resolveConflict(targetId, mergedText, pushOthers);
       applySnapshot(res.snapshot);
       await syncCanonicalFromDisk(true);
-      await loadDiffFor(targetId);
+      await loadDiffFor(targetId, true);
       announceBatchReport('冲突已合并解决', res.report);
     } catch (err) {
       toast.error(String(err));
@@ -308,7 +339,7 @@ export default function App() {
     try {
       const next = await api.updateTargetOptions({ targetId, mode });
       applySnapshot(next);
-      await loadDiffFor(targetId);
+      await loadDiffFor(targetId, true);
     } catch (err) {
       toast.error(String(err));
     } finally {
@@ -327,6 +358,38 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleRestoreRuleSubdir = async (ruleId: string, subdir: string | null) => {
+    setBusy(true);
+    try {
+      const next = await api.restoreRuleSubdirs(ruleId, subdir);
+      applySnapshot(next);
+      toast.success(subdir ? '已恢复该用户副本' : '已恢复全部已移出的用户副本');
+    } catch (err) {
+      toast.error(String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReorderSidebar = async (itemIds: string[], ruleId: string | null) => {
+    try {
+      const next = await api.reorderSidebarItems(itemIds, ruleId);
+      applySnapshot(next);
+    } catch (err) {
+      toast.error(String(err));
+    }
+  };
+
+  const requestRemoveTarget = (target: ResolvedTarget) => {
+    setRemoveConfirm({
+      kind: 'target',
+      id: target.id,
+      name: target.name,
+      ruleName:
+        target.sourceKind.kind === 'directory_rule' ? target.sourceKind.ruleName : undefined,
+    });
   };
 
   const handleConfirmRemove = async () => {
@@ -377,7 +440,7 @@ export default function App() {
   const removeActive = removeConfirm ?? lastRemoveRef.current;
 
   return (
-    <div className="app-ambient-bg flex h-screen w-screen flex-col overflow-hidden">
+    <div className="app-ambient-bg fixed inset-0 flex flex-col overflow-clip">
       <TitleBar
         activeTab={activeTab}
         onTabChange={setActiveTab}
@@ -386,7 +449,7 @@ export default function App() {
         refreshing={refreshing}
         pushingAll={pushingAll}
         onPushAllSafe={handlePushAllSafe}
-        onRefresh={() => void refreshAll(false)}
+        onRefresh={() => void refreshAll(false, true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
@@ -395,12 +458,20 @@ export default function App() {
           <TargetSidebar
             targets={snapshot?.targets ?? []}
             directoryRules={snapshot?.config.directoryRules ?? []}
+            sidebarOrder={snapshot?.config.sidebarOrder ?? []}
             selectedId={selectedId}
             onSelect={setSelectedId}
             onOpenAdd={() => void handleOpenAdd()}
             onRemoveRule={(ruleId, name) =>
               setRemoveConfirm({ kind: 'rule', ruleId, name })
             }
+            onRemoveTarget={requestRemoveTarget}
+            onToggleIgnored={handleToggleIgnored}
+            onRestoreRuleSubdir={(ruleId, subdir) => void handleRestoreRuleSubdir(ruleId, subdir)}
+            onReorder={(itemIds, ruleId) => void handleReorderSidebar(itemIds, ruleId)}
+            onOpenEditor={handleOpenEditor}
+            onOpenExplorer={handleOpenExplorer}
+            onOpenBackups={(scopeId, title) => setBackupScope({ scopeId, title })}
           />
           <TargetDetailPane
             target={selectedTarget}
@@ -413,9 +484,7 @@ export default function App() {
             onResolveConflict={handleResolveConflict}
             onToggleMode={handleToggleMode}
             onToggleIgnored={handleToggleIgnored}
-            onRemoveTarget={(t) =>
-              setRemoveConfirm({ kind: 'target', id: t.id, name: t.name })
-            }
+            onRemoveTarget={requestRemoveTarget}
             onOpenBackups={(scopeId, title) => setBackupScope({ scopeId, title })}
             onOpenEditor={handleOpenEditor}
             onOpenExplorer={handleOpenExplorer}
@@ -532,7 +601,7 @@ export default function App() {
             const next = await api.restoreBackup(scopeId, backupId);
             applySnapshot(next);
             await syncCanonicalFromDisk(true);
-            await loadDiffFor(selectedIdRef.current);
+            await loadDiffFor(selectedIdRef.current, true);
             toast.success('已回滚至所选快照（原版本已自动归档）');
           } catch (err) {
             toast.error(String(err));
@@ -545,6 +614,7 @@ export default function App() {
       {snapshot && (
         <SettingsDialog
           open={settingsOpen}
+          appVersion={snapshot.appVersion}
           config={snapshot.config}
           dataDir={snapshot.dataDir}
           busy={busy}
@@ -555,7 +625,7 @@ export default function App() {
               const next = await api.updateSettings(payload);
               applySnapshot(next);
               await syncCanonicalFromDisk(true);
-              await loadDiffFor(selectedIdRef.current);
+              await loadDiffFor(selectedIdRef.current, true);
               toast.success('设置已保存');
             } catch (err) {
               toast.error(String(err));
@@ -577,14 +647,17 @@ export default function App() {
         <GlassDialogContent>
           <GlassDialogTitle>移出「{removeActive?.name ?? ''}」？</GlassDialogTitle>
           <GlassDialogDescription>
-            仅从管理列表移除，不会删除磁盘上的原始规则文件与已有快照。
+            {removeActive?.kind === 'target' && removeActive.ruleName
+              ? `仅从列表中移出并停止同步此用户副本，不会删除磁盘上的原始文件。日后如需找回，可在「${removeActive.ruleName}」分组的 ··· 菜单中一键恢复。`
+              : '仅从管理列表移除，不会删除磁盘上的原始规则文件与已有快照。'}
           </GlassDialogDescription>
           <GlassDialogFooter>
             <GlassButton
               size="lg"
-              material="clear"
+              material="tinted"
               onClick={() => setRemoveConfirm(null)}
               disabled={busy}
+              className="border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]"
             >
               取消
             </GlassButton>
@@ -600,6 +673,9 @@ export default function App() {
           </GlassDialogFooter>
         </GlassDialogContent>
       </GlassDialog>
+
+      <AppTooltipHost />
+      <AppContextMenu />
 
       <GlassToaster
         side="bottom"

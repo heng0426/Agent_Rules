@@ -41,26 +41,50 @@ pub fn make_rule_instance_id(rule_id: &str, subdir_name: &str) -> String {
 }
 
 pub fn expand_all_targets(config: &AppConfig) -> Vec<ExpandedTargetSpec> {
-    let mut specs = Vec::new();
-
+    let mut top_ids: Vec<String> = Vec::with_capacity(config.targets.len() + config.directory_rules.len());
+    for id in &config.sidebar_order {
+        if !top_ids.contains(id)
+            && (config.targets.iter().any(|t| &t.id == id)
+                || config.directory_rules.iter().any(|r| &r.id == id))
+        {
+            top_ids.push(id.clone());
+        }
+    }
     for t in &config.targets {
-        let resolved_path = match expand_user_path(&t.path) {
-            Ok(p) => p,
-            Err(_) => PathBuf::from(&t.path),
-        };
-        specs.push(ExpandedTargetSpec {
-            id: t.id.clone(),
-            name: t.name.clone(),
-            resolved_path,
-            source_kind: TargetSourceKind::SingleFile,
-            mode: t.mode,
-            markers: t.markers.clone().unwrap_or_default(),
-            enabled: t.enabled,
-            ignored: false,
-        });
+        if !top_ids.contains(&t.id) {
+            top_ids.push(t.id.clone());
+        }
+    }
+    for r in &config.directory_rules {
+        if !top_ids.contains(&r.id) {
+            top_ids.push(r.id.clone());
+        }
     }
 
-    for rule in &config.directory_rules {
+    let mut specs = Vec::new();
+
+    for top_id in top_ids {
+        if let Some(t) = config.targets.iter().find(|t| t.id == top_id) {
+            let resolved_path = match expand_user_path(&t.path) {
+                Ok(p) => p,
+                Err(_) => PathBuf::from(&t.path),
+            };
+            specs.push(ExpandedTargetSpec {
+                id: t.id.clone(),
+                name: t.name.clone(),
+                resolved_path,
+                source_kind: TargetSourceKind::SingleFile,
+                mode: t.mode,
+                markers: t.markers.clone().unwrap_or_default(),
+                enabled: t.enabled,
+                ignored: false,
+            });
+            continue;
+        }
+
+        let Some(rule) = config.directory_rules.iter().find(|r| r.id == top_id) else {
+            continue;
+        };
         let Ok(root) = expand_user_path(&rule.root_dir) else {
             continue;
         };
@@ -79,7 +103,11 @@ pub fn expand_all_targets(config: &AppConfig) -> Vec<ExpandedTargetSpec> {
                     return None;
                 }
                 let name = e.file_name().to_string_lossy().to_string();
-                if wildcard_match(&rule.dir_pattern, &name) {
+                let excluded = rule
+                    .excluded_subdirs
+                    .iter()
+                    .any(|s| s.eq_ignore_ascii_case(&name));
+                if !excluded && wildcard_match(&rule.dir_pattern, &name) {
                     Some((name, p))
                 } else {
                     None
@@ -87,7 +115,22 @@ pub fn expand_all_targets(config: &AppConfig) -> Vec<ExpandedTargetSpec> {
             })
             .collect();
 
-        subdirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()));
+        subdirs.sort_by(|a, b| {
+            let ia = rule
+                .subdir_order
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(&a.0));
+            let ib = rule
+                .subdir_order
+                .iter()
+                .position(|s| s.eq_ignore_ascii_case(&b.0));
+            match (ia, ib) {
+                (Some(x), Some(y)) => x.cmp(&y),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => a.0.to_lowercase().cmp(&b.0.to_lowercase()),
+            }
+        });
 
         for (subdir_name, subdir_path) in subdirs {
             let ignored = rule

@@ -33,23 +33,47 @@ export function DiffViewer({
   compact = false,
 }: DiffViewerProps) {
   const [layout, setLayout] = useState<DiffLayout>('split');
-  const [activeHunk, setActiveHunk] = useState(0);
+  const [activeHunk, setActiveHunk] = useState(-1);
   const [showOutside, setShowOutside] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const rowRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   useEffect(() => {
-    setActiveHunk(0);
+    setActiveHunk(-1);
+    rowRefs.current = {};
   }, [rows]);
 
-  const jumpToHunk = (nextIndex: number) => {
-    if (hunkIndices.length === 0) return;
-    const wrapped = (nextIndex + hunkIndices.length) % hunkIndices.length;
-    setActiveHunk(wrapped);
-    const targetRow = hunkIndices[wrapped];
-    rowRefs.current[targetRow]?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const jumpToHunk = (direction: -1 | 1) => {
+    const count = hunkIndices.length;
+    if (count === 0) return;
+    let nextIdx: number;
+    if (activeHunk < 0) {
+      nextIdx = direction === 1 ? 0 : count - 1;
+    } else {
+      nextIdx = (activeHunk + direction + count) % count;
+    }
+    setActiveHunk(nextIdx);
+
+    const container = scrollContainerRef.current;
+    const targetEl = rowRefs.current[hunkIndices[nextIdx]];
+    if (container && targetEl) {
+      const cRect = container.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const headerOffset = layout === 'split' && !compact ? 32 : 0;
+      const desiredTop =
+        container.scrollTop +
+        (tRect.top - cRect.top) -
+        headerOffset -
+        Math.max(24, (container.clientHeight - headerOffset) * 0.28);
+      container.scrollTo({
+        top: Math.max(0, desiredTop),
+        behavior: 'smooth',
+      });
+    }
   };
 
   const hasOutside = Boolean(outsideBefore?.trim() || outsideAfter?.trim());
+  const activeRowIndex = activeHunk >= 0 ? hunkIndices[activeHunk] : -1;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-black/[0.07] bg-white/76 dark:border-white/[0.08] dark:bg-[#151A23]/82">
@@ -62,8 +86,10 @@ export function DiffViewer({
           <span className="font-mono-code font-medium tabular-nums text-rose-600 dark:text-rose-400">
             -{removedLines}
           </span>
-          <span className="text-[#1D1D1F]/45 dark:text-[#F3F5F9]/45">
-            {hunkIndices.length} 处差异
+          <span className="tabular-nums text-[#1D1D1F]/55 dark:text-[#F3F5F9]/55">
+            {hunkIndices.length > 0 && activeHunk >= 0
+              ? `第 ${activeHunk + 1} / ${hunkIndices.length} 处差异`
+              : `${hunkIndices.length} 处差异`}
           </span>
           {hasOutside && (
             <button
@@ -78,18 +104,27 @@ export function DiffViewer({
 
         <div className="flex items-center gap-2">
           {hunkIndices.length > 0 && (
-            <GlassButtonGroup size="sm" material="clear" aria-label="差异跳转">
+            <GlassButtonGroup
+              size="sm"
+              material={compact ? 'tinted' : 'clear'}
+              aria-label="差异跳转"
+              className={
+                compact
+                  ? 'border border-black/[0.08] bg-[#EEF1F6] text-[#1D1D1F] dark:border-white/[0.12] dark:bg-[#2A3140] dark:text-[#F3F5F9]'
+                  : undefined
+              }
+            >
               <GlassButtonGroupItem
-                onClick={() => jumpToHunk(activeHunk - 1)}
-                title="上一处差异"
+                onClick={() => jumpToHunk(-1)}
+                data-tooltip="上一处差异"
                 aria-label="上一处差异"
                 className="px-2!"
               >
                 <ChevronUp />
               </GlassButtonGroupItem>
               <GlassButtonGroupItem
-                onClick={() => jumpToHunk(activeHunk + 1)}
-                title="下一处差异"
+                onClick={() => jumpToHunk(1)}
+                data-tooltip="下一处差异"
                 aria-label="下一处差异"
                 className="px-2!"
               >
@@ -114,18 +149,24 @@ export function DiffViewer({
         </div>
       </div>
 
-      {/* Column headers (split mode) */}
-      {layout === 'split' && !compact && (
-        <div className="grid shrink-0 grid-cols-2 border-b border-black/[0.06] bg-black/[0.025] text-[11px] font-medium text-[#1D1D1F]/65 dark:border-white/[0.07] dark:bg-white/[0.03] dark:text-[#F3F5F9]/65">
-          <div className="truncate border-r border-black/[0.06] px-3 py-1.5 dark:border-white/[0.07]">
-            {leftTitle}
+      {/* Diff scroll container (sticky split column header lives inside so divider & text align pixel-perfectly) */}
+      <div
+        ref={scrollContainerRef}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain font-mono-code text-[12px] leading-[1.6]"
+      >
+        {layout === 'split' && !compact && (
+          <div className="sticky top-0 z-10 grid grid-cols-2 border-b border-black/[0.06] bg-[#F4F6FA]/95 font-sans text-[11.5px] font-medium text-[#1D1D1F]/70 backdrop-blur-sm dark:border-white/[0.07] dark:bg-[#1A202C]/95 dark:text-[#F3F5F9]/70">
+            <div className="flex min-w-0 items-center border-r border-black/[0.06] py-1.5 dark:border-white/[0.07]">
+              <span className="w-10 shrink-0" />
+              <span className="truncate pr-2.5">{leftTitle}</span>
+            </div>
+            <div className="flex min-w-0 items-center py-1.5">
+              <span className="w-10 shrink-0" />
+              <span className="truncate pr-2.5">{rightTitle}</span>
+            </div>
           </div>
-          <div className="truncate px-3 py-1.5">{rightTitle}</div>
-        </div>
-      )}
+        )}
 
-      {/* Diff content */}
-      <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto font-mono-code text-[12px] leading-[1.6]">
         {showOutside && outsideBefore && (
           <div className="border-b border-dashed border-black/[0.1] bg-slate-500/[0.05] px-3 py-2 text-[11px] whitespace-pre-wrap text-[#1D1D1F]/55 dark:border-white/[0.1] dark:text-[#F3F5F9]/55">
             {outsideBefore}
@@ -146,7 +187,12 @@ export function DiffViewer({
                     rowRefs.current[idx] = el;
                   }
                 }}
-                className="grid grid-cols-2"
+                className={[
+                  'grid grid-cols-2',
+                  idx === activeRowIndex
+                    ? 'ring-2 ring-inset ring-[#007AFF]/55 dark:ring-[#0A84FF]/60'
+                    : '',
+                ].join(' ')}
               >
                 <SplitCell
                   lineNo={row.leftLine}
@@ -184,6 +230,11 @@ export function DiffViewer({
                     rowRefs.current[idx] = el;
                   }
                 }}
+                className={
+                  idx === activeRowIndex
+                    ? 'ring-2 ring-inset ring-[#007AFF]/55 dark:ring-[#0A84FF]/60'
+                    : undefined
+                }
               >
                 {row.kind === 'equal' && (
                   <UnifiedLine
