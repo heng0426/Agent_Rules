@@ -1,0 +1,91 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    font-family: "Segoe UI Variable", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Microsoft YaHei UI", sans-serif;
+    color-scheme: light;
+    scrollbar-gutter: stable;
+    background-color: #eef2f7;
+  }
+
+  .dark {
+    color-scheme: dark;
+    background-color: #0b0e14;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    overflow: clip;
+    overscroll-behavior: none;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono-code {
+    font-family: "Cascadia Mono", "JetBrains Mono", "Consolas", "Microsoft YaHei UI", monospace;
+  }
+}
+
+/* Soft ambient gradient backdrop so clear liquid-glass controls have rich refraction */
+.app-ambient-bg {
+  background-color: #eef2f7;
+  background-image:
+    radial-gradient(60% 45% at 12% 0%, rgba(0, 122, 255, 0.11) 0%, transparent 70%),
+    radial-gradient(50% 42% at 88% 6%, rgba(94, 92, 230, 0.09) 0%, transparent 72%),
+    radial-gradient(55% 45% at 50% 100%, rgba(52, 199, 89, 0.06) 0%, transparent 72%);
+}
+
+.dark .app-ambient-bg {
+  background-color: #0b0e14;
+  background-image:
+    radial-gradient(60% 45% at 12% 0%, rgba(10, 132, 255, 0.18) 0%, transparent 70%),
+    radial-gradient(50% 42% at 88% 6%, rgba(94, 92, 230, 0.14) 0%, transparent 72%),
+    radial-gradient(55% 45% at 50% 100%, rgba(48, 209, 88, 0.08) 0%, transparent 72%);
+}
+
+/* Crisp custom scrollbars for Windows desktop */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+  cursor: default;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+  cursor: default;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(142, 142, 147, 0.32);
+  border-radius: 999px;
+  cursor: default;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(142, 142, 147, 0.52);
+}
+
+/* Synchronize @ui-sdk dialog backdrop & content exit animations at 150ms */
+[data-slot="dialog-backdrop"][data-closed],
+[data-slot="alert-dialog-backdrop"][data-closed] {
+  opacity: 0;
+  transition-duration: 150ms;
+  pointer-events: none;
+}
+
+[data-slot="dialog-content"][data-closed],
+[data-slot="alert-dialog-content"][data-closed] {
+  opacity: 0;
+  scale: 0.97;
+  transition:
+    opacity 0.15s cubic-bezier(0.23, 1, 0.32, 1),
+    scale 0.15s cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: none;
+}
