@@ -12,6 +12,8 @@ use crate::storage::{atomic_write_bytes, save_config};
 use crate::sync_ops;
 use crate::watcher::FileWatcherManager;
 use serde::Serialize;
+use crate::app_update::AppUpdateManager;
+use crate::proxy::{self, ProxyConfig, ProxyMode};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -27,6 +29,7 @@ pub struct AppState {
     pub config: Mutex<AppConfig>,
     pub sync_state: Mutex<SyncStateStore>,
     pub watcher: Arc<FileWatcherManager>,
+    pub app_update: Arc<AppUpdateManager>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -813,12 +816,28 @@ pub fn update_settings(
     canonical_path: String,
     theme: ThemeMode,
     external_editor: String,
+    proxy_config: Option<ProxyConfig>,
 ) -> Result<DashboardSnapshot, String> {
     let trimmed_canonical = canonical_path.trim();
     if trimmed_canonical.is_empty() {
         return Err("权威文本路径不能为空".to_string());
     }
     let resolved_canonical = expand_user_path(trimmed_canonical).map_err(String::from)?;
+
+    let validated_proxy = if let Some(mut p) = proxy_config {
+        if p.mode == ProxyMode::Custom {
+            let trimmed = p.url.trim().to_string();
+            if trimmed.is_empty() {
+                return Err("请输入代理地址，或切换为系统代理 / 直连".to_string());
+            }
+            p.url = proxy::validate_proxy_url(&trimmed)?;
+        } else {
+            p.url = p.url.trim().to_string();
+        }
+        Some(p)
+    } else {
+        None
+    };
 
     let mut cfg = state
         .config
@@ -839,6 +858,9 @@ pub fn update_settings(
     cfg.canonical_path = trimmed_canonical.to_string();
     cfg.theme = theme;
     cfg.external_editor = external_editor.trim().to_string();
+    if let Some(p) = validated_proxy {
+        cfg.proxy = p;
+    }
     state.persist_and_rewatch(&cfg).map_err(String::from)?;
     drop(cfg);
 

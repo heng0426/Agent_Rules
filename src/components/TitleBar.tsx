@@ -32,6 +32,7 @@ interface TitleBarProps {
   onPushAllSafe: () => void;
   onRefresh: () => void;
   onOpenSettings: () => void;
+  hasUpdateBadge?: boolean;
 }
 
 export function TitleBar({
@@ -44,6 +45,7 @@ export function TitleBar({
   onPushAllSafe,
   onRefresh,
   onOpenSettings,
+  hasUpdateBadge = false,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const [spinning, setSpinning] = useState(false);
@@ -178,10 +180,13 @@ export function TitleBar({
             size="sm"
             onClick={onOpenSettings}
             aria-label="设置"
-            data-tooltip="设置"
-            className="w-8 px-0!"
+            data-tooltip={hasUpdateBadge ? '设置（发现新版本）' : '设置'}
+            className="relative w-8 px-0!"
           >
             <Settings />
+            {hasUpdateBadge && (
+              <span className="pointer-events-none absolute top-1 right-1 h-2 w-2 rounded-full bg-rose-500" />
+            )}
           </GlassButton>
 
           <GlassButtonGroup

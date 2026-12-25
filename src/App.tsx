@@ -16,6 +16,7 @@ import { TargetDetailPane } from '@/components/TargetDetailPane';
 import { TargetSidebar } from '@/components/TargetSidebar';
 import { TitleBar, type MainTab } from '@/components/TitleBar';
 import { AddTargetDialog } from '@/components/dialogs/AddTargetDialog';
+import { AppUpdateDialog } from '@/components/dialogs/AppUpdateDialog';
 import { BackupHistoryDialog } from '@/components/dialogs/BackupHistoryDialog';
 import { OnboardingDialog } from '@/components/dialogs/OnboardingDialog';
 import { SettingsDialog } from '@/components/dialogs/SettingsDialog';
@@ -23,6 +24,7 @@ import { WriteBackDialog } from '@/components/dialogs/WriteBackDialog';
 import { EVENT_RULES_CHANGED, STATUS_META, api } from '@/lib/api';
 import { applyThemeDom, getCachedTheme } from '@/lib/theme';
 import type {
+  AppUpdateStatus,
   BatchSyncReport,
   DashboardSnapshot,
   InsertPosition,
@@ -141,7 +143,28 @@ export default function App() {
   // Dialog & action states
   const [addOpen, setAddOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [updateStatus, setUpdateStatus] = useState<AppUpdateStatus | null>(null);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
   const [writeBackTarget, setWriteBackTarget] = useState<ResolvedTarget | null>(null);
+
+  useEffect(() => {
+    void api.getAppUpdateState().then(setUpdateStatus).catch(() => {});
+    void api
+      .consumePostUpdateNotice()
+      .then((notice) => {
+        if (notice) toast.success(notice);
+      })
+      .catch(() => {});
+    let unlistenUpdate: (() => void) | undefined;
+    void listen<AppUpdateStatus>('app-update-state', (ev) => {
+      if (ev.payload) setUpdateStatus(ev.payload);
+    }).then((fn) => {
+      unlistenUpdate = fn;
+    });
+    return () => {
+      unlistenUpdate?.();
+    };
+  }, []);
   const [backupScope, setBackupScope] = useState<{ scopeId: string; title: string } | null>(null);
   const [removeConfirm, setRemoveConfirm] = useState<RemoveConfirm | null>(null);
   const lastRemoveRef = useRef<RemoveConfirm | null>(null);
@@ -539,6 +562,10 @@ export default function App() {
         onPushAllSafe={handlePushAllSafe}
         onRefresh={() => void refreshAll(false, true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        hasUpdateBadge={Boolean(
+          updateStatus?.latestWindows &&
+            (!updateStatus.skipped || updateStatus.phase === 'ready_to_install'),
+        )}
       />
 
       {activeTab === 'workspace' ? (
@@ -706,6 +733,7 @@ export default function App() {
           config={snapshot.config}
           dataDir={snapshot.dataDir}
           busy={busy}
+          updateStatus={updateStatus}
           onOpenChange={setSettingsOpen}
           onSave={async (payload) => {
             setBusy(true);
@@ -717,13 +745,120 @@ export default function App() {
               toast.success('设置已保存');
             } catch (err) {
               toast.error(String(err));
+              throw err;
             } finally {
               setBusy(false);
             }
           }}
+          onSaveAutoCheck={async (autoCheck) => {
+            try {
+              await api.saveUpdateSettings(autoCheck);
+              setSnapshot((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      config: {
+                        ...prev.config,
+                        update: {
+                          autoCheck,
+                          skippedVersion: prev.config.update?.skippedVersion ?? '',
+                          lastCheckedAt: prev.config.update?.lastCheckedAt ?? 0,
+                        },
+                      },
+                    }
+                  : prev,
+              );
+            } catch (err) {
+              toast.error(String(err));
+            }
+          }}
+          onCheckUpdate={async () => {
+            try {
+              const st = await api.checkAppUpdate();
+              setUpdateStatus(st);
+              if (st.phase === 'available' || st.phase === 'ready_to_install') {
+                setSettingsOpen(false);
+                setUpdateDialogOpen(true);
+              } else if (st.phase === 'up_to_date') {
+                toast.info(`当前已是最新版本 V${st.currentVersion}`);
+              } else if (st.phase === 'error') {
+                toast.error(st.error ?? '检查更新失败');
+              }
+            } catch (err) {
+              toast.error(String(err));
+            }
+          }}
+          onOpenUpdateDialog={() => {
+            setSettingsOpen(false);
+            setUpdateDialogOpen(true);
+          }}
           onOpenFolder={handleOpenExplorer}
         />
       )}
+
+      <AppUpdateDialog
+        open={updateDialogOpen}
+        status={updateStatus}
+        onOpenChange={setUpdateDialogOpen}
+        onStartDownload={async () => {
+          try {
+            await api.startAppUpdateDownload();
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onCancelDownload={async () => {
+          try {
+            const st = await api.cancelAppUpdate();
+            setUpdateStatus(st);
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onApplyUpdate={async () => {
+          try {
+            await api.applyAppUpdate();
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onSkipVersion={async (version) => {
+          try {
+            const st = await api.skipAppUpdateVersion(version);
+            setUpdateStatus(st);
+            toast.info(`已跳过 V${version}`);
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onExportManual={async () => {
+          try {
+            const dest = await api.exportStagedWindowsUpdate();
+            toast.success(`已导出至 ${dest}`);
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onRelaunchAdmin={async () => {
+          try {
+            await api.relaunchAsAdmin();
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+        onRetryCheck={async () => {
+          try {
+            const st = await api.checkAppUpdate();
+            setUpdateStatus(st);
+            if (st.phase === 'up_to_date') {
+              toast.info(`当前已是最新版本 V${st.currentVersion}`);
+              setUpdateDialogOpen(false);
+            }
+          } catch (err) {
+            toast.error(String(err));
+          }
+        }}
+      />
 
       <GlassDialog
         alert

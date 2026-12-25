@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AppUpdateStatus,
   BackupEntry,
   BackupPreview,
   BatchActionResponse,
@@ -8,6 +9,7 @@ import type {
   InsertPosition,
   ManagedBlockMarkers,
   PresetProbe,
+  ProxyConfig,
   SyncMode,
   SyncStatus,
   TargetDiffResult,
@@ -87,9 +89,24 @@ export const api = {
     canonicalPath: string;
     theme: ThemeMode;
     externalEditor: string;
+    proxyConfig?: ProxyConfig;
   }) => invoke<DashboardSnapshot>('update_settings', payload),
   openInEditor: (path: string) => invoke<void>('open_in_editor', { path }),
   openInExplorer: (path: string) => invoke<void>('open_in_explorer', { path }),
+
+  detectSystemProxy: () => invoke<string | null>('detect_system_proxy'),
+  getAppUpdateState: () => invoke<AppUpdateStatus>('get_app_update_state'),
+  consumePostUpdateNotice: () => invoke<string | null>('consume_post_update_notice'),
+  checkAppUpdate: () => invoke<AppUpdateStatus>('check_app_update'),
+  startAppUpdateDownload: () => invoke<void>('start_app_update_download'),
+  cancelAppUpdate: () => invoke<AppUpdateStatus>('cancel_app_update'),
+  applyAppUpdate: () => invoke<void>('apply_app_update'),
+  skipAppUpdateVersion: (version: string) =>
+    invoke<AppUpdateStatus>('skip_app_update_version', { version }),
+  exportStagedWindowsUpdate: () => invoke<string>('export_staged_windows_update'),
+  saveUpdateSettings: (autoCheck: boolean) =>
+    invoke<void>('save_update_settings', { autoCheck }),
+  relaunchAsAdmin: () => invoke<void>('relaunch_as_admin'),
 };
 
 export interface StatusMeta {
