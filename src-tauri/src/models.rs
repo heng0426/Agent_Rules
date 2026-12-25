@@ -1,3 +1,5 @@
+use crate::app_update::UpdateConfig;
+use crate::proxy::ProxyConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -144,6 +146,10 @@ pub struct AppConfig {
     pub directory_rules: Vec<DirectoryGlobRule>,
     #[serde(default)]
     pub sidebar_order: Vec<String>,
+    #[serde(default)]
+    pub proxy: ProxyConfig,
+    #[serde(default)]
+    pub update: UpdateConfig,
 }
 
 impl AppConfig {
@@ -155,6 +161,8 @@ impl AppConfig {
             targets: Vec::new(),
             directory_rules: Vec::new(),
             sidebar_order: Vec::new(),
+            proxy: ProxyConfig::default(),
+            update: UpdateConfig::default(),
         }
     }
 }

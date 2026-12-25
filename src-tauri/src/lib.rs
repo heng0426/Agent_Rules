@@ -1,3 +1,4 @@
+pub mod app_update;
 pub mod backup;
 pub mod commands;
 pub mod diff_engine;
@@ -6,6 +7,7 @@ pub mod models;
 pub mod normalize;
 pub mod paths;
 pub mod presets;
+pub mod proxy;
 pub mod state_machine;
 pub mod storage;
 pub mod sync_ops;
@@ -97,13 +99,97 @@ fn focus_main_window(app: &tauri::AppHandle) {
     }
 }
 
+#[tauri::command]
+fn detect_system_proxy() -> Option<String> {
+    proxy::detect_system_proxy()
+}
+
+#[tauri::command]
+fn get_app_update_state(state: tauri::State<'_, AppState>) -> app_update::AppUpdateStatus {
+    state.app_update.snapshot()
+}
+
+#[tauri::command]
+fn consume_post_update_notice(app: tauri::AppHandle) -> Option<String> {
+    let state = app.state::<AppState>();
+    let notice = state.app_update.consume_post_update_notice();
+    if notice.is_some() {
+        let _ = app.emit("app-update-state", state.app_update.snapshot());
+    }
+    notice
+}
+
+#[tauri::command]
+async fn check_app_update(app: tauri::AppHandle) -> Result<app_update::AppUpdateStatus, String> {
+    Ok(app_update::check_for_updates(app, true).await)
+}
+
+#[tauri::command]
+fn start_app_update_download(app: tauri::AppHandle) -> Result<(), String> {
+    app_update::spawn_windows_update_download(app)
+}
+
+#[tauri::command]
+fn cancel_app_update(state: tauri::State<'_, AppState>) -> app_update::AppUpdateStatus {
+    app_update::cancel_active_update(&state.app_update)
+}
+
+#[tauri::command]
+fn apply_app_update(app: tauri::AppHandle) -> Result<(), String> {
+    app_update::apply_staged_windows_update(&app)?;
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+fn skip_app_update_version(
+    app: tauri::AppHandle,
+    version: String,
+) -> Result<app_update::AppUpdateStatus, String> {
+    app_update::skip_update_version(&app, version)
+}
+
+#[tauri::command]
+fn export_staged_windows_update(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    app_update::export_staged_windows_update_to_downloads(&state.app_update)
+}
+
+#[tauri::command]
+fn save_update_settings(app: tauri::AppHandle, auto_check: bool) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let mut cfg = state
+        .config
+        .lock()
+        .map_err(|_| "读取配置锁失败".to_string())?;
+    cfg.update.auto_check = auto_check;
+    storage::save_config(&state.data_dir, &cfg).map_err(String::from)
+}
+
+#[tauri::command]
+fn relaunch_as_admin(app: tauri::AppHandle) -> Result<(), String> {
+    app_update::relaunch_as_admin()?;
+    app.exit(0);
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let post_update_notice = app_update::handle_startup_update_args();
     let data_dir = resolve_data_dir().expect("无法获取系统文档目录");
-    let initial_config = load_config(&data_dir).unwrap_or_else(|_| {
+    let mut initial_config = load_config(&data_dir).unwrap_or_else(|_| {
         let canonical = paths::default_canonical_path(&data_dir);
         models::AppConfig::with_default_canonical(canonical.to_string_lossy().to_string())
     });
+    if !initial_config.update.skipped_version.trim().is_empty()
+        && !app_update::is_newer_version(
+            &initial_config.update.skipped_version,
+            app_update::APP_VERSION,
+        )
+    {
+        initial_config.update.skipped_version.clear();
+        let _ = storage::save_config(&data_dir, &initial_config);
+    }
+    let last_checked = initial_config.update.last_checked_at;
     let initial_state = load_state(&data_dir).unwrap_or_default();
     let initial_theme = initial_config.theme;
 
@@ -126,6 +212,10 @@ pub fn run() {
                 config: Mutex::new(initial_config),
                 sync_state: Mutex::new(initial_state),
                 watcher,
+                app_update: Arc::new(app_update::AppUpdateManager::new(
+                    last_checked,
+                    post_update_notice,
+                )),
             });
 
             apply_window_theme(&handle, initial_theme);
@@ -134,6 +224,12 @@ pub fn run() {
                 let _ = window.set_focus();
                 refresh_windows_non_client_frame(&window);
             }
+
+            let update_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+                app_update::maybe_auto_check_on_startup(update_handle).await;
+            });
 
             Ok(())
         })
@@ -162,6 +258,17 @@ pub fn run() {
             commands::update_settings,
             commands::open_in_editor,
             commands::open_in_explorer,
+            detect_system_proxy,
+            get_app_update_state,
+            consume_post_update_notice,
+            check_app_update,
+            start_app_update_download,
+            cancel_app_update,
+            apply_app_update,
+            skip_app_update_version,
+            export_staged_windows_update,
+            save_update_settings,
+            relaunch_as_admin,
         ])
         .run(tauri::generate_context!())
         .expect("运行 Agent Rules 失败");

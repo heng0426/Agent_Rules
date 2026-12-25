@@ -1,6 +1,6 @@
 [package]
 name = "agent-rules"
-version = "1.0.0"
+version = "1.1.0"
 description = "Agent Rules - Local global agent rules manager with canonical projection, diff, verification and write-back"
 authors = ["Heng"]
 edition = "2021"
@@ -29,6 +29,8 @@ dirs = "6"
 uuid = { version = "1", features = ["v4"] }
 thiserror = "2"
 sha2 = "0.10"
+tokio = { version = "1", features = ["sync", "time", "rt-multi-thread", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "socks"] }
 similar = { version = "2", features = ["inline", "unicode"] }
 notify = "8"
 
